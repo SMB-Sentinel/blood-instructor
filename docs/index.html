@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>blood-instructor — structured extraction for LLM agents in Blood</title>
-<meta name="description" content="Define a schema, call an OpenAI-compatible, Anthropic or Gemini model, validate the JSON, and re-ask with the exact validation errors until it fits. v0.4.0, Blood 0.0.26.">
+<meta name="description" content="Define a schema, call an OpenAI-compatible, Anthropic or Gemini model, validate the JSON, and re-ask with the exact validation errors until it fits. v0.4.1, Blood 0.0.26.">
 <style>
 :root{--bg:#0c0e12;--bg2:#12151c;--surface:#171b24;--surface2:#1d222e;--text:#e8eaf0;--muted:#a7adbb;--border:#2a3040;--accent:#ff4d5e;--accent2:#ffb3ba;--code-bg:#0a0c10;--kw:#ff7b8a;--str:#a8d8a8;--num:#f2c078;--com:#7d8595;--fn:#8ec7ff;--shadow:0 18px 50px rgba(0,0,0,.45)}
 html[data-theme="light"]{--bg:#f7f7f5;--bg2:#ffffff;--surface:#ffffff;--surface2:#f0efe9;--text:#1b1e26;--muted:#565d6d;--border:#ddd9cf;--accent:#c81e2b;--accent2:#8f1220;--code-bg:#171a21;--shadow:0 18px 50px rgba(60,50,30,.14)}
@@ -62,7 +62,7 @@ footer{border-top:1px solid var(--border);padding-top:22px;color:var(--muted);fo
 <div class="layout">
   <aside class="sidebar">
     <div class="brand"><span class="drop">&#129656;</span> blood-instructor</div>
-    <div class="brand-sub">Structured extraction for LLM agents in Blood · v0.4.0</div>
+    <div class="brand-sub">Structured extraction for LLM agents in Blood · v0.4.1</div>
     
 <nav class="nav">
   <div class="nav-head">Start</div>
@@ -97,7 +97,7 @@ footer{border-top:1px solid var(--border);padding-top:22px;color:var(--muted);fo
   model exactly what was wrong, until it fits or retries run out. Your code only ever
   receives data that matches your shape.</p>
   <div class="badges">
-    <span class="badge">Version <strong>v0.4.0</strong></span>
+    <span class="badge">Version <strong>v0.4.1</strong></span>
     <span class="badge">Blood <strong>0.0.26</strong> (pinned)</span>
     <span class="badge"><strong>80</strong> offline tests</span>
     <span class="badge">Registry <strong>zul-qarnain/instructor</strong></span>
@@ -119,10 +119,10 @@ footer{border-top:1px solid var(--border);padding-top:22px;color:var(--muted);fo
   an original implementation for Blood, no code copied.</div>
   <h3>Install</h3>
   <p>Listed on the <a href="https://blood.supply/registry/#/zul-qarnain/instructor">blood.supply registry</a>
-  as <code>zul-qarnain/instructor</code> v0.4.0. The registry's pinned install command:</p>
+  as <code>zul-qarnain/instructor</code> v0.4.1. The registry's pinned install command:</p>
   <pre><code class="lang-sh">blood pkg add github:Zul-Qarnain/blood-instructor@222459f8ce1413897fb5e9972f9e960922812a70 --name instructor</code></pre>
   <p>Or install by tag directly from Git:</p>
-  <pre><code class="lang-sh">blood pkg add github:Zul-Qarnain/blood-instructor@v0.4.0 --name instructor</code></pre>
+  <pre><code class="lang-sh">blood pkg add github:Zul-Qarnain/blood-instructor@v0.4.1 --name instructor</code></pre>
   <p class="muted"><code>blood pkg add</code> prints the capability lines this package needs
   (it depends on the official <code>http</code> and <code>regex</code> packages); paste them
   into your <code>package.blood</code>, then run <code>blood pkg lock</code>.</p>
@@ -548,6 +548,10 @@ pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError,
 
 <section id="changelog">
   <h2>Changelog</h2>
+  <h3>0.4.1 — 2026-12-29</h3>
+  <p>Metadata patch: package/registry description now says OpenAI-compatible,
+  Anthropic or Gemini models (it still said OpenAI-compatible only, from before
+  the v0.4.0 multi-provider release). No code changes.</p>
   <h3>0.4.0 — 2026-12-29</h3>
   <p>Multi-provider release: Anthropic and Gemini wire protocols behind the same
   <code>extract</code> call, more OpenAI-compatible presets (Mistral, xAI, Fireworks,
@@ -677,7 +681,7 @@ pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError,
 </section>
 
 <footer>
-  <p>blood-instructor v0.4.0 · MIT © Mohammad Shihab Hossain ·
+  <p>blood-instructor v0.4.1 · MIT © Mohammad Shihab Hossain ·
   <a href="https://github.com/Zul-Qarnain/blood-instructor">GitHub</a> ·
   <a href="https://blood.supply/registry/#/zul-qarnain/instructor">blood.supply registry</a> ·
   <a href="https://github.com/anomalyco/blood">Blood language</a></p>

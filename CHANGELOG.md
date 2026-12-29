@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 — 2026-12-29
+
+Metadata patch: package/registry description now says
+"call OpenAI-compatible, Anthropic or Gemini models" (it still
+said OpenAI-compatible only, from before the v0.4.0
+multi-provider release). README/docs/SKILL install lines bumped
+to v0.4.1. No code changes.
+
 ## 0.4.0 — 2026-12-29
 
 Multi-provider release: Anthropic and Gemini wire protocols, more

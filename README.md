@@ -10,6 +10,8 @@
 📖 **Documentation:** https://zul-qarnain.github.io/blood-instructor/ — guide, API reference, examples, changelog and FAQ.
 
 **Structured extraction for LLM agents in [Blood](https://github.com/anomalyco/blood).**
+Define a schema, call OpenAI-compatible, Anthropic or Gemini models,
+validate the JSON, and re-ask with exact validation errors until it fits.
 Define the shape once, the model fills it in, and if the reply doesn't
 fit, blood-instructor automatically asks again — telling the model
 exactly what was wrong — until it fits or retries run out. Your code
@@ -105,7 +107,7 @@ library; this is an original implementation for Blood, no code copied.
 ## Install
 
 Listed on the [blood.supply registry](https://blood.supply/registry/#/zul-qarnain/instructor)
-as `zul-qarnain/instructor` v0.4.0. The registry's pinned install
+as `zul-qarnain/instructor` v0.4.1. The registry's pinned install
 command:
 
 ```sh
@@ -115,7 +117,7 @@ blood pkg add github:Zul-Qarnain/blood-instructor@222459f8ce1413897fb5e9972f9e96
 Or install by tag directly from Git:
 
 ```sh
-blood pkg add github:Zul-Qarnain/blood-instructor@v0.4.0 --name instructor
+blood pkg add github:Zul-Qarnain/blood-instructor@v0.4.1 --name instructor
 ```
 
 `blood pkg add` prints the capability lines this package needs (it
