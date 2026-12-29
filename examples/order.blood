@@ -1,25 +1,31 @@
 namespace instructor.examples.order
 
 /// Extract a shop order from a messy chat message. Runs offline against
-/// the fake model: the first reply is invalid, the retry fixes it.
+/// the fake model: the first reply is invalid, the retry fixes it, and
+/// fields the model omits (`payment`, `gift_wrap`) get their defaults.
 /// Run: blood run instructor.examples.order.main
 pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError, std.json.Bad } {
     let schema = instructor.Schema.object([
         instructor.Field.req("customer", instructor.Schema.string().length(1, 80).describe("Customer name")),
         instructor.Field.req("phone", instructor.Schema.string().pattern("^01[0-9]{9}$").describe("Bangladeshi mobile number")),
         instructor.Field.req("product", instructor.Schema.string()),
-        instructor.Field.req("quantity", instructor.Schema.integer().range(1.0, 100.0)),
+        instructor.Field.req("quantity", instructor.Schema.integer().range(1.0, 100.0).default_int(1)),
+        instructor.Field.req("payment", instructor.Schema.enumeration(["cash", "card", "bkash"]).default_str("cash")),
+        instructor.Field.req("gift_wrap", instructor.Schema.boolean().default_bool(false)),
+        instructor.Field.opt("email", instructor.Schema.email()),
+        instructor.Field.opt("delivery_date", instructor.Schema.date()),
+        instructor.Field.opt("tracking_url", instructor.Schema.url()),
         instructor.Field.opt("note", instructor.Schema.optional(instructor.Schema.string())),
     ])
     provide { instructor.Model.Fake([
         "{\"customer\":\"Rahim Uddin\",\"phone\":\"1000000000\",\"product\":\"printed kurti\",\"quantity\":0}",
-        "{\"customer\":\"Rahim Uddin\",\"phone\":\"01000000000\",\"product\":\"printed kurti\",\"quantity\":2,\"note\":\"cash on delivery\"}",
+        "{\"customer\":\"Rahim Uddin\",\"phone\":\"01000000000\",\"product\":\"printed kurti\",\"quantity\":2,\"email\":\"rahim@example.com\",\"delivery_date\":\"2026-12-31\",\"note\":\"cash on delivery\"}",
     ]) } {
         let outcome = instructor.extract(
             schema,
             "order",
             "vai 2 ta printed kurti lagbe, Rahim Uddin, number 01000000000, cash on delivery",
-            instructor.Config { model: "fake-model", max_retries: 3 },
+            instructor.Config { model: "fake-model", max_retries: 3, temperature: .Some(0.0) },
         )?
         std.sys.Stdio.write_out("attempts: ${outcome.attempts}\n")?
         std.sys.Stdio.write_out("${std.json.format_pretty(outcome.text)?}\n")?

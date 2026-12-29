@@ -1,13 +1,20 @@
 # blood-instructor
 
-**The problem:** an LLM replies with messy text, but your app needs exact
-fields — a name, a phone number, a quantity — in an exact shape.
+[![CI](https://github.com/Zul-Qarnain/blood-instructor/actions/workflows/ci.yml/badge.svg)](https://github.com/Zul-Qarnain/blood-instructor/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Blood 0.0.26](https://img.shields.io/badge/Blood-0.0.26-red.svg)](https://github.com/anomalyco/blood)
+[![Tests](https://img.shields.io/badge/tests-25%20offline-brightgreen.svg)](#develop)
 
-**What this does:** you define the shape once. The model fills it in. If
-the reply has the wrong shape (missing field, bad phone format, quantity
-0), blood-instructor automatically asks again, telling the model exactly
-what was wrong, until the reply fits or retries run out. Your code only
-ever receives data that matches your shape.
+**Structured extraction for LLM agents in [Blood](https://github.com/anomalyco/blood).**
+Define the shape once, the model fills it in, and if the reply doesn't
+fit, blood-instructor automatically asks again — telling the model
+exactly what was wrong — until it fits or retries run out. Your code
+only ever receives data that matches your shape.
+
+![How blood-instructor works: messy message, schema, validated JSON, retry loop](assets/how-it-works.svg)
+
+**The problem:** an LLM replies with messy text, but your app needs
+exact fields — a name, a phone number, a quantity — in an exact shape.
 
 Messy chat message in (all example data in this repo is fake):
 
@@ -19,31 +26,60 @@ Clean, checked data out:
 
 ```json
 { "customer": "Rahim Uddin", "phone": "01000000000",
-  "product": "printed kurti", "quantity": 2 }
+  "product": "printed kurti", "quantity": 2, "payment": "cash" }
 ```
 
-Structured extraction for LLM agents in [Blood](https://github.com/anomalyco/blood),
-inspired by Python's Instructor library.
+Inspired by Python's [Instructor](https://github.com/567-labs/instructor)
+library; this is an original implementation for Blood, no code copied.
 
 > **Pre-alpha warning:** Blood itself is early pre-alpha with no backward
 > compatibility before 1.0, and its TLS/crypto are unaudited. Do not use
 > this package (or Blood's TLS) for production secrets or payments yet.
 > This package is pinned to Blood **0.0.26**.
 
+## Features
+
+- **Schema builder** — strings, integers, numbers, booleans, enums,
+  arrays, nested objects, optional/nullable fields
+- **Validation with paths** — every problem collected at once
+  (`$.items[2].qty`), fed back to the model for one-shot repair
+- **Retry loop** — `max_retries` re-asks with the exact errors;
+  exhaustion fails with a typed `Error.Validation` carrying all issues
+- **Defaults** — `.default_str("cash")`, `.default_int(1)`,
+  `.default_bool(false)` fill fields the model omits
+- **Presets** — `Schema.email()`, `Schema.url()`, `Schema.date()`
+  (real month/day ranges), plus `.pattern`, `.range`, `.length`
+  (characters, not bytes), `.check_str(fn)` for custom rules
+- **Strict structured outputs** — sends `response_format: json_schema`
+  with `strict: true` (optional fields emitted required-but-nullable,
+  as strict mode demands), or `.JsonObject` mode for endpoints without
+  structured-output support
+- **Forgiving reply parsing** — code fences and prose around the JSON
+  are stripped; content-parts response shapes are understood
+- **Typed results** — decode straight into your `@derive(std.Json)`
+  struct with `extract_typed<T>`
+- **Swappable transports** — transports are Blood services:
+  `Model.OpenAi` for real endpoints, `Model.Fake` for offline tests,
+  or your own layer (see the custom-transport example)
+- **No network in tests** — 25 tests, fake model only, no API key
+
 ## Install
+
+From Git (works today):
+
+```sh
+blood pkg add github:Zul-Qarnain/blood-instructor@v0.2.0 --name instructor
+```
+
+`blood pkg add` prints the capability lines this package needs (it
+depends on the official `http` and `regex` packages); paste them into
+your `package.blood`, then run `blood pkg lock`.
+
+Once the package is listed on the
+[blood.supply](https://blood.supply) registry, this will also work:
 
 ```sh
 blood pkg add Zul-Qarnain/instructor
-```
-
-`blood pkg add` prints the capability lines this package needs (it depends
-on the official `http` and `regex` packages); paste them into your
-`package.blood`, then run `blood pkg lock`.
-
-Directly from Git instead:
-
-```sh
-blood pkg add github:Zul-Qarnain/blood-instructor@v0.1.2
 ```
 
 ## Quickstart
@@ -57,6 +93,7 @@ struct Order {
     phone: str,
     product: str,
     quantity: u64,
+    payment: str,
 }
 
 pub fn main() fails { instructor.Error, std.sys.IoError } {
@@ -65,17 +102,21 @@ pub fn main() fails { instructor.Error, std.sys.IoError } {
         instructor.Field.req("phone", instructor.Schema.string().pattern("^01[0-9]{9}$")),
         instructor.Field.req("product", instructor.Schema.string()),
         instructor.Field.req("quantity", instructor.Schema.integer().range(1.0, 100.0)),
+        instructor.Field.req("payment",
+            instructor.Schema.enumeration(["cash", "card"]).default_str("cash")),
     ])
-    provide { http.Client.Host, instructor.Model.OpenAi(instructor.Config {
+    let config = instructor.Config {
         model: "gpt-4o-mini",
         api_key: "sk-...", // read from your secret store, never commit a key
         max_retries: 3,
-    }) } {
+        temperature: .Some(0.0),
+    }
+    provide { http.Client.Host, instructor.Model.OpenAi(config) } {
         let order = instructor.extract_typed<Order>(
             schema,
             "order",
             "vai 2 ta printed kurti lagbe, Rahim Uddin, number 01000000000",
-            instructor.Config { model: "gpt-4o-mini" },
+            config,
         )?
         std.sys.Stdio.write_out("$order\n")?
     }
@@ -101,30 +142,39 @@ Schemas (`instructor.Schema`):
 - Constructors: `string()`, `integer()`, `number()`, `boolean()`,
   `enumeration(["a", "b"])`, `array(item_schema)`,
   `object([Field.req(name, schema), Field.opt(name, schema)])`,
-  `optional(schema)` (also allows JSON `null`)
+  `optional(schema)` (also allows JSON `null`),
+  presets `email()`, `url()`, `date()`
 - Refinements: `.describe(text)`, `.range(min, max)` (numbers),
-  `.pattern(regex)` (strings), `.length(min, max)` (strings/arrays),
-  `.check_str(fn)` — a plain function returning `.Some(message)` to reject
+  `.pattern(regex)` (strings), `.length(min, max)` (string characters /
+  array items), `.check_str(fn)` — a plain function returning
+  `.Some(message)` to reject
+- Defaults: `.default_str(v)`, `.default_int(v)`, `.default_bool(v)`,
+  `.default_json(json_text)` — filled in when the field is missing
 - `schema.to_json_schema()` — the JSON Schema text sent to the model
 
 Extraction:
 
 - `extract(schema, name, prompt, config) -> Outcome` — validated
-  `std.json.Value`, raw text, attempt count
+  `std.json.Value`, JSON text (defaults filled), attempt count
 - `extract_messages(schema, name, messages, config)` — full message list
 - `extract_typed<T: std.Json>(schema, name, prompt, config) -> T` —
   decode into your own `@derive(std.Json)` struct
 - `validate(schema, value) -> Vec<Issue>` and `validate_text(schema, text)`
   — the validator on its own, no model involved
+- `apply_defaults(schema, value)` — fill schema defaults into a value
+- `build_request_body(req)` / `parse_reply_content(body)` — building
+  blocks for custom `Model` layers
 
 Config (`instructor.Config`): `base_url` (default
 `https://api.openai.com/v1`; any OpenAI-compatible **HTTPS** endpoint
 works — Blood's `pkg/http` client rejects plain `http://`, so a local
 server like Ollama needs an HTTPS proxy in front of it), `api_key`
-(empty = no auth header), `model`,
-`max_retries` (default 3), `mode`: `.JsonSchema` (strict
-`response_format`) or `.JsonObject` (schema in the prompt, for endpoints
-without structured outputs).
+(empty = no auth header), `model`, `max_retries` (default 3),
+`mode`: `.JsonSchema` (strict `response_format`) or `.JsonObject`
+(schema in the prompt, for endpoints without structured outputs),
+`temperature` / `max_tokens` (`.None` = endpoint default),
+`system_prompt` (extra instructions appended to the built-in system
+message).
 
 Transports are Blood services, so they swap cleanly:
 
@@ -132,7 +182,8 @@ Transports are Blood services, so they swap cleanly:
   provide `http.Client.Host` in `main`
 - `instructor.Model.Fake(["{...}", "{...}"])` — scripted replies for
   tests and examples, no network, no API key. `instructor.FakeCtrl`
-  reports `calls()` and the `prompts()` it saw
+  reports `calls()`, `prompts()` and `requests()` it saw
+- Your own layer — see `examples/custom_transport.blood`
 
 Errors are one typed enum, `instructor.Error`: `Transport`, `Http`
 (status + body), `BadResponse`, `Validation` (issues + attempts +
@@ -143,25 +194,28 @@ last text).
 All examples run offline against the fake model:
 
 ```sh
-blood run instructor.examples.order.main    # shop order from a messy chat message, with a retry
-blood run instructor.examples.ticket.main   # support-ticket classification into a struct
-blood run instructor.examples.robot.main    # robot command parsing with bounds
+blood run instructor.examples.order.main            # shop order from a messy chat message, retry + defaults
+blood run instructor.examples.ticket.main           # support-ticket classification into a struct
+blood run instructor.examples.robot.main            # robot command parsing with bounds
+blood run instructor.examples.custom_transport.main # write your own Model layer
 ```
 
 ## Develop
 
 ```sh
-blood test    # 10 tests, fake model only, no network
+blood test    # 25 tests, fake model only, no network
 blood check
 blood lint
 ```
 
-## Inspiration
+## Contributing
 
-The concept — schema-first extraction with validation-feedback retries —
-is inspired by the Python [Instructor](https://github.com/567-labs/instructor)
-library. This is an original implementation for Blood; no Instructor code
-was copied.
+Issues and PRs welcome — start with the
+[good first issues](https://github.com/Zul-Qarnain/blood-instructor/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+or the [full issue list](https://github.com/Zul-Qarnain/blood-instructor/issues).
+Please keep example/test data obviously fake (phone numbers like
+`01000000000`), run `blood check && blood lint && blood test` before
+pushing, and note Blood is pre-alpha: pin versions, expect breakage.
 
 ## License
 

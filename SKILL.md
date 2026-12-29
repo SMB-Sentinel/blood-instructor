@@ -12,7 +12,7 @@ secrets.
 ## Install
 
 ```sh
-blood pkg add Zul-Qarnain/instructor   # paste the caps/grants lines it prints, then:
+blood pkg add github:Zul-Qarnain/blood-instructor@v0.2.0 --name instructor  # paste caps/grants lines, then:
 blood pkg lock
 ```
 
@@ -38,15 +38,22 @@ provide { http.Client.Host, instructor.Model.OpenAi(instructor.Config {
   (`Transport` / `Http { status, body }` / `BadResponse` /
   `Validation { issues, attempts, last_text }`).
 - Schema builders: `string/integer/number/boolean/enumeration([...])/
-  array(s)/object([Field.req/Field.opt])/optional(s)`, refined with
-  `.describe`, `.range`, `.pattern`, `.length`, `.check_str(fn)` where
-  `fn` is a plain named `fn(str) -> Option<str>` (`.Some(msg)` rejects;
-  stored functions cannot capture).
+  array(s)/object([Field.req/Field.opt])/optional(s)`, presets
+  `email()/url()/date()`, refined with `.describe`, `.range`, `.pattern`,
+  `.length` (characters), `.check_str(fn)` where `fn` is a plain named
+  `fn(str) -> Option<str>` (`.Some(msg)` rejects; stored functions
+  cannot capture). Defaults: `.default_str/.default_int/.default_bool/
+  .default_json` fill missing fields; `outcome.text` has defaults
+  applied. Optional fields are sent required-but-nullable for strict
+  structured-output mode; missing or null both validate.
 - Unknown object fields are validation errors. All issues are collected
   and fed back to the model each retry; `max_retries` counts retries
   after the first attempt.
 - `Config.mode`: `.JsonSchema` (default, strict `response_format`) or
   `.JsonObject` for endpoints without structured outputs.
+  `Config.temperature`/`max_tokens` are `Option`s (`.None` = endpoint
+  default); `Config.system_prompt` appends extra instructions.
+  Code fences/prose around the JSON reply are stripped automatically.
   `Config.base_url` accepts any OpenAI-compatible HTTPS endpoint
   (plain `http://` is rejected by `pkg/http`, so local Ollama needs an
   HTTPS proxy); empty `api_key` sends no auth header.

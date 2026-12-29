@@ -1,0 +1,30 @@
+namespace instructor.examples.custom_transport
+
+/// A custom `Model` layer: instead of HTTP, it answers from a canned
+/// chat-completions response body. Real custom transports (a queue, a
+/// subprocess, another SDK) follow the same shape and can reuse
+/// `build_request_body` / `parse_reply_content`.
+/// Run: blood run instructor.examples.custom_transport.main
+pub layer Canned: instructor.Model {
+    fn complete(req: instructor.ChatRequest) -> str fails { instructor.Error } {
+        // A real transport would POST this body to the endpoint.
+        let _body = instructor.build_request_body(req)
+        let canned = "{\"choices\":[{\"message\":{\"content\":\"{\\\"status\\\":\\\"open\\\"}\"}}]}"
+        instructor.parse_reply_content(canned)?
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError, std.json.Bad } {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+    ])
+    provide { Canned } {
+        let outcome = instructor.extract(
+            schema,
+            "ticket",
+            "is the ticket open?",
+            instructor.Config { model: "canned-model" },
+        )?
+        std.sys.Stdio.write_out("${std.json.format_pretty(outcome.text)?}\n")?
+    }
+}

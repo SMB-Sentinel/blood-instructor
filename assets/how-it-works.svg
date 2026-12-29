@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 1200 520" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+  <rect width="1200" height="520" rx="24" fill="#0d1117"/>
+  <text x="48" y="64" font-size="30" font-weight="bold" fill="#f0f6fc" font-family="system-ui, sans-serif">blood-instructor</text>
+  <text x="48" y="96" font-size="17" fill="#8b949e" font-family="system-ui, sans-serif">Messy model text in. Checked, typed data out. Bad replies fix themselves.</text>
+
+  <!-- 1 messy -->
+  <rect x="48" y="140" width="300" height="210" rx="14" fill="#161b22" stroke="#30363d"/>
+  <text x="72" y="178" font-size="15" font-weight="bold" fill="#d29922" font-family="system-ui, sans-serif">1 · MESSY MESSAGE</text>
+  <text x="72" y="216" font-size="16" fill="#c9d1d9">vai 2 ta printed kurti</text>
+  <text x="72" y="244" font-size="16" fill="#c9d1d9">lagbe, Rahim Uddin,</text>
+  <text x="72" y="272" font-size="16" fill="#c9d1d9">number 01000000000,</text>
+  <text x="72" y="300" font-size="16" fill="#c9d1d9">cash on delivery</text>
+
+  <text x="362" y="252" font-size="30" fill="#58a6ff">→</text>
+
+  <!-- 2 schema -->
+  <rect x="404" y="140" width="330" height="210" rx="14" fill="#161b22" stroke="#30363d"/>
+  <text x="428" y="178" font-size="15" font-weight="bold" fill="#58a6ff" font-family="system-ui, sans-serif">2 · YOUR SCHEMA</text>
+  <text x="428" y="214" font-size="15" fill="#c9d1d9">customer  string 1..80</text>
+  <text x="428" y="242" font-size="15" fill="#c9d1d9">phone     pattern ^01[0-9]{9}$</text>
+  <text x="428" y="270" font-size="15" fill="#c9d1d9">product   string</text>
+  <text x="428" y="298" font-size="15" fill="#c9d1d9">quantity  integer 1..100</text>
+  <text x="428" y="326" font-size="15" fill="#c9d1d9">payment   enum, default "cash"</text>
+
+  <text x="748" y="252" font-size="30" fill="#58a6ff">→</text>
+
+  <!-- 3 clean -->
+  <rect x="790" y="140" width="362" height="210" rx="14" fill="#161b22" stroke="#238636"/>
+  <text x="814" y="178" font-size="15" font-weight="bold" fill="#3fb950" font-family="system-ui, sans-serif">3 · VALIDATED JSON ✓</text>
+  <text x="814" y="214" font-size="15" fill="#c9d1d9">{ "customer": "Rahim Uddin",</text>
+  <text x="814" y="242" font-size="15" fill="#c9d1d9">  "phone": "01000000000",</text>
+  <text x="814" y="270" font-size="15" fill="#c9d1d9">  "product": "printed kurti",</text>
+  <text x="814" y="298" font-size="15" fill="#c9d1d9">  "quantity": 2,</text>
+  <text x="814" y="326" font-size="15" fill="#c9d1d9">  "payment": "cash" }</text>
+
+  <!-- retry loop -->
+  <rect x="48" y="386" width="1104" height="86" rx="14" fill="#161b22" stroke="#8957e5"/>
+  <text x="72" y="420" font-size="15" font-weight="bold" fill="#bc8cff" font-family="system-ui, sans-serif">RETRY LOOP — when the reply doesn't fit, the exact errors go back to the model:</text>
+  <text x="72" y="450" font-size="15" fill="#c9d1d9">- $.phone: string "1000000000" does not match pattern ^01[0-9]{9}$   ·   - $.quantity: expected a number &gt;= 1, got 0</text>
+</svg>

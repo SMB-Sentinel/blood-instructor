@@ -138,3 +138,205 @@ test "enum mistake is retried and fixed" {
         assert instructor.FakeCtrl.prompts()[1].contains("$.status")
     }
 }
+
+test "strict json schema lists optional fields as required and nullable" {
+    let text = order_schema().to_json_schema()
+    // OpenAI strict mode rejects schemas where a property is not in
+    // `required`; optional fields must be required-but-nullable.
+    assert text.contains("\"required\":[\"customer\",\"phone\",\"product\",\"quantity\",\"note\"]")
+    assert text.contains("\"note\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}")
+}
+
+test "optional field may be missing or null, required may not be null" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("name", instructor.Schema.string()),
+        instructor.Field.opt("note", instructor.Schema.string()),
+    ])
+    assert instructor.validate_text(schema, "{\"name\":\"Rahim\"}").len() == 0
+    assert instructor.validate_text(schema, "{\"name\":\"Rahim\",\"note\":null}").len() == 0
+    assert instructor.validate_text(schema, "{\"name\":null}").len() == 1
+}
+
+test "string length counts characters, not bytes" {
+    // "রহিম" is 4 characters but 12 UTF-8 bytes.
+    let schema = instructor.Schema.object([
+        instructor.Field.req("name", instructor.Schema.string().length(1, 4)),
+    ])
+    assert instructor.validate_text(schema, "{\"name\":\"রহিম\"}").len() == 0
+    assert instructor.validate_text(schema, "{\"name\":\"রহিমা\"}").len() == 1
+}
+
+test "defaults fill missing fields and reach the outcome" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("product", instructor.Schema.string()),
+        instructor.Field.req("payment", instructor.Schema.enumeration(["cash", "card"]).default_str("cash")),
+        instructor.Field.req("quantity", instructor.Schema.integer().default_int(1)),
+        instructor.Field.req("gift", instructor.Schema.boolean().default_bool(false)),
+    ])
+    assert instructor.validate_text(schema, "{\"product\":\"kurti\"}").len() == 0
+    provide { instructor.Model.Fake(["{\"product\":\"kurti\"}"]) } {
+        let outcome = instructor.extract(schema, "order", "one kurti", config())?
+        assert outcome.text.contains("\"payment\":\"cash\"")
+        assert outcome.text.contains("\"quantity\":1")
+        assert outcome.text.contains("\"gift\":false")
+    }
+    let schema_text = schema.to_json_schema()
+    assert schema_text.contains("\"default\":\"cash\"")
+}
+
+test "nested defaults apply inside objects and arrays" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("items", instructor.Schema.array(instructor.Schema.object([
+            instructor.Field.req("name", instructor.Schema.string()),
+            instructor.Field.req("qty", instructor.Schema.integer().default_int(1)),
+        ]))),
+    ])
+    provide { instructor.Model.Fake(["{\"items\":[{\"name\":\"kurti\"},{\"name\":\"saree\",\"qty\":3}]}"]) } {
+        let outcome = instructor.extract(schema, "order", "items", config())?
+        assert outcome.text.contains("\"qty\":1")
+        assert outcome.text.contains("\"qty\":3")
+    }
+}
+
+test "email, url and date presets validate shape and ranges" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("email", instructor.Schema.email()),
+        instructor.Field.req("site", instructor.Schema.url()),
+        instructor.Field.req("day", instructor.Schema.date()),
+    ])
+    assert instructor.validate_text(schema, "{\"email\":\"rahim@example.com\",\"site\":\"https://example.com/shop\",\"day\":\"2026-12-29\"}").len() == 0
+    let issues = instructor.validate_text(schema, "{\"email\":\"not-an-email\",\"site\":\"example.com\",\"day\":\"2026-13-40\"}")
+    assert issues.len() == 3
+}
+
+test "prose and fences around json are stripped" {
+    assert instructor.strip_fences("Here is the order: {\"a\":1} hope that helps!") == "{\"a\":1}"
+    assert instructor.strip_fences("```json\n{\"a\":1}\n```\nDone.") == "{\"a\":1}"
+    assert instructor.strip_fences("[1,2,3]") == "[1,2,3]"
+    assert instructor.strip_fences(" 42 ") == "42"
+    provide { instructor.Model.Fake(["Sure! {\"status\":\"open\"}"]) } {
+        let schema = instructor.Schema.object([
+            instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+        ])
+        let outcome = instructor.extract(schema, "ticket", "status?", config())?
+        assert outcome.attempts == 1
+    }
+}
+
+test "empty reply retries then fails validation" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+    ])
+    provide { instructor.Model.Fake(["", "", ""]) } {
+        let result = try instructor.extract(schema, "ticket", "status?", config())
+        match result {
+            .Ok(_) => assert false,
+            .Err(err) => match err {
+                .Validation { attempts, .. } => assert attempts == 3,
+                _ => assert false,
+            },
+        }
+    }
+}
+
+test "temperature, max_tokens and system prompt reach the request" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+    ])
+    let cfg = instructor.Config {
+        model: "fake-model",
+        temperature: .Some(0.0),
+        max_tokens: .Some(200),
+        system_prompt: "Amounts are in BDT.",
+    }
+    provide { instructor.Model.Fake(["{\"status\":\"open\"}"]) } {
+        let outcome = instructor.extract(schema, "ticket", "status?", cfg)?
+        assert outcome.attempts == 1
+        let requests = instructor.FakeCtrl.requests()
+        assert requests.len() == 1
+        assert requests[0].temperature == .Some(0.0)
+        assert requests[0].max_tokens == .Some(200)
+        assert requests[0].messages[0].content.contains("Amounts are in BDT.")
+        let body = instructor.build_request_body(requests[0].clone())
+        assert body.contains("\"temperature\":0")
+        assert body.contains("\"max_tokens\":200")
+    }
+}
+
+test "request body omits unset temperature and max_tokens" {
+    let req = instructor.ChatRequest {
+        model: "m",
+        messages: [instructor.Message { role: "user", content: "hi" }],
+        schema_name: "s",
+        schema_json: "{}",
+        mode: .JsonObject,
+    }
+    let body = instructor.build_request_body(req)
+    assert !body.contains("temperature")
+    assert !body.contains("max_tokens")
+    assert body.contains("\"type\":\"json_object\"")
+}
+
+test "reply content parses string and content-parts shapes" {
+    let plain = instructor.parse_reply_content("{\"choices\":[{\"message\":{\"content\":\"{\\\"a\\\":1}\"}}]}")?
+    assert plain == "{\"a\":1}"
+    let parts = instructor.parse_reply_content("{\"choices\":[{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"a\\\"\"},{\"type\":\"text\",\"text\":\":1}\"}]}}]}")?
+    assert parts == "{\"a\":1}"
+    let bad = try instructor.parse_reply_content("{\"choices\":[]}")
+    match bad {
+        .Ok(_) => assert false,
+        .Err(err) => match err {
+            .BadResponse { .. } => assert true,
+            _ => assert false,
+        },
+    }
+}
+
+test "broken schemas report schema errors" {
+    let empty_enum = instructor.Schema.object([
+        instructor.Field.req("status", instructor.Schema.enumeration([])),
+    ])
+    assert instructor.issues_text(instructor.validate_text(empty_enum, "{\"status\":\"open\"}")).contains("schema error")
+    let bad_range = instructor.Schema.object([
+        instructor.Field.req("qty", instructor.Schema.integer().range(10.0, 1.0)),
+    ])
+    assert instructor.issues_text(instructor.validate_text(bad_range, "{\"qty\":5}")).contains("schema error")
+    let bad_length = instructor.Schema.object([
+        instructor.Field.req("name", instructor.Schema.string().length(5, 2)),
+    ])
+    assert instructor.issues_text(instructor.validate_text(bad_length, "{\"name\":\"abc\"}")).contains("schema error")
+}
+
+test "wrong types at every level are collected" {
+    let issues = instructor.validate_text(order_schema(), "{\"customer\":7,\"phone\":true,\"product\":null,\"quantity\":\"two\"}")
+    assert issues.len() == 4
+    let text = instructor.issues_text(issues)
+    assert text.contains("$.customer: expected string, got number")
+    assert text.contains("$.quantity: expected integer, got string")
+}
+
+test "non-integer number fails integer schema but passes number schema" {
+    let int_schema = instructor.Schema.object([
+        instructor.Field.req("qty", instructor.Schema.integer()),
+    ])
+    assert instructor.validate_text(int_schema, "{\"qty\":1.5}").len() == 1
+    assert instructor.validate_text(int_schema, "{\"qty\":2.0}").len() == 0
+    let num_schema = instructor.Schema.object([
+        instructor.Field.req("price", instructor.Schema.number().range(0.0, 1000.0)),
+    ])
+    assert instructor.validate_text(num_schema, "{\"price\":499.5}").len() == 0
+    assert instructor.validate_text(num_schema, "{\"price\":-1}").len() == 1
+}
+
+test "fake model running out of replies is a transport error" {
+    provide { instructor.Model.Fake([]) } {
+        let result = try instructor.extract(order_schema(), "order", "hi", config())
+        match result {
+            .Ok(_) => assert false,
+            .Err(err) => match err {
+                .Transport { .. } => assert true,
+                _ => assert false,
+            },
+        }
+    }
+}
