@@ -92,7 +92,7 @@ as `zul-qarnain/instructor` v0.3.1. The registry's pinned install
 command:
 
 ```sh
-blood pkg add github:Zul-Qarnain/blood-instructor@0d641bea592ffff89bf3c14d356fb00d2be38977 --name instructor
+blood pkg add github:Zul-Qarnain/blood-instructor@9e61a68c97e3c6591b90a434102adae0f4472cba --name instructor
 ```
 
 Or install by tag directly from Git:
