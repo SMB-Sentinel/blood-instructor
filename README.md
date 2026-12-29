@@ -43,7 +43,7 @@ on the official `http` and `regex` packages); paste them into your
 Directly from Git instead:
 
 ```sh
-blood pkg add github:Zul-Qarnain/blood-instructor@v0.1.1
+blood pkg add github:Zul-Qarnain/blood-instructor@v0.1.2
 ```
 
 ## Quickstart
