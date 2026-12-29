@@ -9,13 +9,13 @@ struct Ticket {
 
 /// Classify a support ticket into a typed struct. Runs offline.
 /// Run: blood run instructor.examples.ticket.main
-pub fn main() fails { instructor.Error, std.sys.IoError } {
+pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError } {
     let schema = instructor.Schema.object([
         instructor.Field.req("category", instructor.Schema.enumeration(["billing", "bug", "delivery", "other"])),
         instructor.Field.req("priority", instructor.Schema.integer().range(1.0, 5.0).describe("5 is most urgent")),
         instructor.Field.req("summary", instructor.Schema.string().length(1, 120)),
     ])
-    provide { std.sys.Host, instructor.Model.Fake([
+    provide { instructor.Model.Fake([
         "{\"category\":\"billing\",\"priority\":5,\"summary\":\"Customer charged twice for one order\"}",
     ]) } {
         let ticket = instructor.extract_typed<Ticket>(

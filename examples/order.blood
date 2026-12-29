@@ -3,7 +3,7 @@ namespace instructor.examples.order
 /// Extract a shop order from a messy chat message. Runs offline against
 /// the fake model: the first reply is invalid, the retry fixes it.
 /// Run: blood run instructor.examples.order.main
-pub fn main() fails { instructor.Error, std.sys.IoError, std.json.Bad } {
+pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError, std.json.Bad } {
     let schema = instructor.Schema.object([
         instructor.Field.req("customer", instructor.Schema.string().length(1, 80).describe("Customer name")),
         instructor.Field.req("phone", instructor.Schema.string().pattern("^01[0-9]{9}$").describe("Bangladeshi mobile number")),
@@ -11,7 +11,7 @@ pub fn main() fails { instructor.Error, std.sys.IoError, std.json.Bad } {
         instructor.Field.req("quantity", instructor.Schema.integer().range(1.0, 100.0)),
         instructor.Field.opt("note", instructor.Schema.optional(instructor.Schema.string())),
     ])
-    provide { std.sys.Host, instructor.Model.Fake([
+    provide { instructor.Model.Fake([
         "{\"customer\":\"Rahim Uddin\",\"phone\":\"1000000000\",\"product\":\"printed kurti\",\"quantity\":0}",
         "{\"customer\":\"Rahim Uddin\",\"phone\":\"01000000000\",\"product\":\"printed kurti\",\"quantity\":2,\"note\":\"cash on delivery\"}",
     ]) } {

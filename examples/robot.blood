@@ -2,7 +2,7 @@ namespace instructor.examples.robot
 
 /// Parse a spoken robot instruction into a checked command. Runs offline.
 /// Run: blood run instructor.examples.robot.main
-pub fn main() fails { instructor.Error, std.sys.IoError, std.json.Bad } {
+pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError, std.json.Bad } {
     let schema = instructor.Schema.object([
         instructor.Field.req("action", instructor.Schema.enumeration(["move", "turn", "stop", "pick", "place"])),
         instructor.Field.req("distance_m", instructor.Schema.number().range(0.0, 5.0)),
@@ -13,7 +13,7 @@ pub fn main() fails { instructor.Error, std.sys.IoError, std.json.Bad } {
             instructor.Field.req("y", instructor.Schema.number()),
         ]))),
     ])
-    provide { std.sys.Host, instructor.Model.Fake([
+    provide { instructor.Model.Fake([
         "{\"action\":\"move\",\"distance_m\":1.5,\"angle_deg\":0,\"confirm\":true,\"waypoints\":[{\"x\":1.5,\"y\":0}]}",
     ]) } {
         let outcome = instructor.extract(
