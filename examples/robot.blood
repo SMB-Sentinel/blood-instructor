@@ -1,0 +1,27 @@
+namespace instructor.examples.robot
+
+/// Parse a spoken robot instruction into a checked command. Runs offline.
+/// Run: blood run instructor.examples.robot.main
+pub fn main() fails { instructor.Error, std.sys.IoError, std.json.Bad } {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("action", instructor.Schema.enumeration(["move", "turn", "stop", "pick", "place"])),
+        instructor.Field.req("distance_m", instructor.Schema.number().range(0.0, 5.0)),
+        instructor.Field.req("angle_deg", instructor.Schema.number().range(-180.0, 180.0)),
+        instructor.Field.req("confirm", instructor.Schema.boolean().describe("True only if the user clearly confirmed")),
+        instructor.Field.opt("waypoints", instructor.Schema.array(instructor.Schema.object([
+            instructor.Field.req("x", instructor.Schema.number()),
+            instructor.Field.req("y", instructor.Schema.number()),
+        ]))),
+    ])
+    provide { std.sys.Host, instructor.Model.Fake([
+        "{\"action\":\"move\",\"distance_m\":1.5,\"angle_deg\":0,\"confirm\":true,\"waypoints\":[{\"x\":1.5,\"y\":0}]}",
+    ]) } {
+        let outcome = instructor.extract(
+            schema,
+            "robot_command",
+            "go forward one and a half metres, yes do it",
+            instructor.Config { model: "fake-model" },
+        )?
+        std.sys.Stdio.write_out("${std.json.format_pretty(outcome.text)?}\n")?
+    }
+}

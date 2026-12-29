@@ -1,0 +1,266 @@
+namespace instructor
+
+/// How the schema is enforced by the endpoint.
+/// `JsonSchema` uses OpenAI-style `response_format` with `strict: true`.
+/// `JsonObject` only asks for a JSON object and puts the schema in the
+/// prompt; use it for endpoints without structured-output support.
+@derive(Copy, std.Eq, std.Show)
+pub enum Mode {
+    JsonSchema,
+    JsonObject,
+}
+
+/// Endpoint and retry settings for `extract`.
+pub struct Config {
+    /// OpenAI-compatible base URL, without `/chat/completions`.
+    pub base_url: str = "https://api.openai.com/v1",
+    /// Bearer token. Empty sends no `Authorization` header.
+    pub api_key: str = "",
+    pub model: str,
+    /// Retries after the first attempt when validation fails.
+    pub max_retries: u64 = 3,
+    pub mode: Mode = .JsonSchema,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct Message {
+    pub role: str,
+    pub content: str,
+}
+
+/// One chat completion request, as handed to a `Model` layer.
+pub struct ChatRequest {
+    pub model: str,
+    pub messages: Vec<Message>,
+    pub schema_name: str,
+    pub schema_json: str,
+    pub mode: Mode,
+}
+
+/// Why an extraction failed.
+@derive(std.Show)
+pub enum Error {
+    /// The transport itself failed (network, TLS, bad header, ...).
+    Transport { message: str },
+    /// The endpoint answered with a non-2xx status.
+    Http { status: u16, body: str },
+    /// The endpoint answered 2xx but not in chat-completions shape.
+    BadResponse { message: str },
+    /// The model never produced a value that fits the schema.
+    Validation { issues: Vec<Issue>, attempts: u64, last_text: str },
+}
+
+/// A value that fits the schema.
+pub struct Outcome {
+    pub value: std.json.Value,
+    /// The model's raw reply text that produced `value`.
+    pub text: str,
+    /// How many model calls it took, counting the first.
+    pub attempts: u64,
+}
+
+/// The model transport seam. Provide `Model.OpenAi` for a real endpoint or
+/// `Model.Fake` in tests; your own layer can wrap either.
+pub service Model {
+    /// Send one chat request and return the assistant's reply text.
+    fn complete(req: ChatRequest) -> str fails { Error };
+}
+
+/// Ask the model to fill `schema` from `prompt`, retrying with the exact
+/// validation errors until the reply fits or retries run out.
+pub fn extract(schema: Schema, name: str, prompt: str, config: Config) -> Outcome needs { Model } fails { Error } {
+    extract_messages(schema, name, [Message { role: "user", content: prompt.clone() }], config)?
+}
+
+/// Like `extract`, with a full message list instead of one user prompt.
+/// A system message describing the schema is prepended for you.
+pub fn extract_messages(schema: Schema, name: str, messages: Vec<Message>, config: Config) -> Outcome needs { Model } fails { Error } {
+    let schema_json = schema.to_json_schema()
+    let history: Vec<Message> = []
+    history.push(Message {
+        role: "system",
+        content: "Reply with a single JSON value matching this JSON Schema exactly. No markdown, no explanation.\n$schema_json",
+    })
+    for i in 0..messages.len() {
+        history.push(messages[i].clone())
+    }
+    let attempt: u64 = 0
+    loop {
+        attempt += 1
+        let req = ChatRequest {
+            model: config.model.clone(),
+            messages: history.clone(),
+            schema_name: name.clone(),
+            schema_json: schema_json.clone(),
+            mode: config.mode,
+        }
+        let reply = Model.complete(req)?
+        let text = strip_fences(reply)
+        let issues = validate_text(schema, text)
+        if issues.len() == 0 {
+            let value = try std.json.Value.parse(text)
+            match value {
+                .Ok(parsed) => return Outcome { value: parsed, text: text.clone(), attempts: attempt },
+                .Err(_) => {}
+            }
+        }
+        if attempt > config.max_retries {
+            fail Error.Validation { issues: issues.clone(), attempts: attempt, last_text: text.clone() }
+        }
+        history.push(Message { role: "assistant", content: reply.clone() })
+        history.push(Message {
+            role: "user",
+            content: "That reply does not fit the schema:\n${issues_text(issues)}Reply again with a single corrected JSON value only.",
+        })
+    }
+}
+
+/// Like `extract`, then decode the result into your own `@derive(std.Json)`
+/// struct. The schema still decides what the model must produce.
+pub fn extract_typed<T: std.Json>(schema: Schema, name: str, prompt: str, config: Config) -> T needs { Model } fails { Error } {
+    let outcome = extract(schema, name, prompt, config)?
+    let decoded = try std.json.decode<T>(outcome.text)
+    match decoded {
+        .Ok(value) => value,
+        .Err(_) => fail Error.BadResponse { message: "validated JSON did not decode into the target type" },
+    }
+}
+
+/// Remove a surrounding markdown code fence, if the model added one.
+pub fn strip_fences(text: str) -> str {
+    let trimmed = text.trim()
+    if trimmed.starts_with("```") {
+        let lines = trimmed.lines()
+        let out = ""
+        for i in 0..lines.len() {
+            let line = lines[i].clone()
+            if i == 0 { continue }
+            if line.trim() == "```" { continue }
+            out.push(line)
+            out.push("\n")
+        }
+        return out.trim()
+    }
+    trimmed
+}
+
+/// Real transport: POST `{base_url}/chat/completions` over `pkg/http`.
+/// Provide `http.Client.Host` in `main`, or `http.Client.Stub` in tests.
+pub layer Model.OpenAi(move config: Config): Model needs { http.Client } {
+    fn complete(req: ChatRequest) -> str fails { Error } {
+        let body = request_body(req)
+        let url = "${trim_slash(config.base_url)}/chat/completions"
+        let http_req = http.ClientRequest.post(url).with_json_body(body)
+        if config.api_key.len() > 0 {
+            let authed = try http_req.with_bearer(config.api_key)
+            match authed {
+                .Ok(with_auth) => http_req = with_auth,
+                .Err(_) => fail Error.Transport { message: "api_key is not a valid Authorization header value" },
+            }
+        }
+        let sent = try http.Client.execute(http_req)
+        let resp = match sent {
+            .Ok(response) => response,
+            .Err(err) => fail Error.Transport { message: "HTTP request failed: $err" },
+        }
+        let resp_text = match try resp.text() {
+            .Ok(text) => text,
+            .Err(_) => "",
+        }
+        if resp.status < 200 || resp.status > 299 {
+            fail Error.Http { status: resp.status, body: resp_text.clone() }
+        }
+        reply_content(resp_text)?
+    }
+}
+
+fn trim_slash(url: str) -> str {
+    if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() }
+}
+
+fn request_body(req: ChatRequest) -> str {
+    let format = match req.mode {
+        .JsonSchema => "{\"type\":\"json_schema\",\"json_schema\":{\"name\":${std.json.encode(req.schema_name)},\"strict\":true,\"schema\":${req.schema_json}}}",
+        .JsonObject => "{\"type\":\"json_object\"}",
+    }
+    "{\"model\":${std.json.encode(req.model)},\"messages\":${std.json.encode(req.messages)},\"response_format\":$format}"
+}
+
+fn reply_content(body: str) -> str fails { Error } {
+    let parsed = try std.json.Value.parse(body)
+    let root = match parsed {
+        .Ok(value) => value,
+        .Err(_) => fail Error.BadResponse { message: "response body is not JSON" },
+    }
+    if root.get_view("choices") is .Some(choices) {
+        if choices.at_view(0) is .Some(first) {
+            if first.get_view("message") is .Some(message) {
+                if message.get_view("content") is .Some(content) {
+                    if content.as_str() is .Some(text) {
+                        return text.clone()
+                    }
+                }
+            }
+        }
+    }
+    fail Error.BadResponse { message: "response has no choices[0].message.content string" }
+}
+
+/// Test transport: replies with the given texts in order, no network.
+/// Running out of replies is a `Transport` error.
+pub layer Model.Fake(move replies: Vec<str>): Model, FakeCtrl {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = fake_state(move replies)
+
+    fn complete(req: ChatRequest) -> str fails { Error } {
+        let result = std.sync.Shared.with_mutex(state, { mut s =>
+            s.calls += 1
+            let seen = ""
+            for i in 0..req.messages.len() {
+                seen.push("${req.messages[i].role}: ${req.messages[i].content}\n")
+            }
+            s.prompts.push(seen)
+            if s.replies.len() == 0 {
+                Result.Err("fake model ran out of replies")
+            } else {
+                Result.Ok(s.replies[0].clone())
+            }
+        })
+        match result {
+            .Ok(text) => {
+                std.sync.Shared.with_mutex(state, { mut s =>
+                    let rest: Vec<str> = []
+                    for i in 1..s.replies.len() {
+                        rest.push(s.replies[i].clone())
+                    }
+                    s.replies = rest
+                })
+                text
+            }
+            .Err(message) => fail Error.Transport { message: message.clone() },
+        }
+    }
+
+    fn calls() -> u64 {
+        std.sync.Shared.with_mutex(state, { s => s.calls })
+    }
+
+    fn prompts() -> Vec<str> {
+        std.sync.Shared.with_mutex(state, { s => s.prompts.clone() })
+    }
+}
+
+/// Inspection seam for `Model.Fake`, provided alongside it.
+pub service FakeCtrl {
+    fn calls() -> u64;
+    fn prompts() -> Vec<str>;
+}
+
+struct FakeState {
+    replies: Vec<str>,
+    calls: u64,
+    prompts: Vec<str>,
+}
+
+fn fake_state(move replies: Vec<str>) -> std.sync.Shared<std.sync.Mutex<FakeState>> {
+    std.sync.Shared.new_mutex<FakeState>(FakeState { replies, calls: 0, prompts: [] })
+}

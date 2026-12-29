@@ -1,0 +1,250 @@
+namespace instructor
+
+/// What shape a value must have. Build one with the `Schema.*` constructors,
+/// then hand it to `extract` or `validate`.
+pub struct Schema {
+    pub kind: Kind,
+    /// Sent to the model as the JSON Schema `description`.
+    pub description: str = "",
+    /// Inclusive numeric bounds (`integer` and `number` only).
+    pub min: Option<f64> = .None,
+    pub max: Option<f64> = .None,
+    /// Regular expression a string must match somewhere (`string` only).
+    /// Anchor it with `^` and `$` for a full match.
+    pub pattern: Option<str> = .None,
+    /// Byte-length bounds (`string` and `array` only).
+    pub min_len: Option<u64> = .None,
+    pub max_len: Option<u64> = .None,
+    /// Extra check for string values: return `.Some(message)` to reject.
+    /// A stored function cannot capture, so keep it a plain named function.
+    pub check: Option<fn(str) -> Option<str>> = .None,
+}
+
+pub enum Kind {
+    Str,
+    Int,
+    Num,
+    Bool,
+    Enum { values: Vec<str> },
+    Array { items: Box<Schema> },
+    Object { fields: Vec<Field> },
+    Optional { inner: Box<Schema> },
+}
+
+/// One named member of an object schema.
+pub struct Field {
+    pub name: str,
+    pub schema: Schema,
+    pub required: bool = true,
+}
+
+pub fn Field.req(name: str, schema: Schema) -> Field {
+    Field { name: name.clone(), schema: schema.clone(), required: true }
+}
+
+pub fn Field.opt(name: str, schema: Schema) -> Field {
+    Field { name: name.clone(), schema: schema.clone(), required: false }
+}
+
+fn bare(kind: Kind) -> Schema {
+    Schema { kind: kind.clone() }
+}
+
+pub fn Schema.string() -> Schema { bare(.Str) }
+
+pub fn Schema.integer() -> Schema { bare(.Int) }
+
+pub fn Schema.number() -> Schema { bare(.Num) }
+
+pub fn Schema.boolean() -> Schema { bare(.Bool) }
+
+pub fn Schema.enumeration(values: Vec<str>) -> Schema {
+    bare(.Enum { values: values.clone() })
+}
+
+pub fn Schema.array(items: Schema) -> Schema {
+    bare(.Array { items: Box.new(items.clone()) })
+}
+
+pub fn Schema.object(fields: Vec<Field>) -> Schema {
+    bare(.Object { fields: fields.clone() })
+}
+
+/// The value may also be JSON `null`.
+pub fn Schema.optional(inner: Schema) -> Schema {
+    bare(.Optional { inner: Box.new(inner.clone()) })
+}
+
+pub fn Schema.describe(move s: Schema, text: str) -> Schema {
+    s.description = text.clone()
+    s
+}
+
+/// Inclusive numeric bounds, for `integer` and `number` schemas.
+pub fn Schema.range(move s: Schema, min: f64, max: f64) -> Schema {
+    s.min = .Some(min)
+    s.max = .Some(max)
+    s
+}
+
+pub fn Schema.pattern(move s: Schema, pattern: str) -> Schema {
+    s.pattern = .Some(pattern.clone())
+    s
+}
+
+/// Byte-length bounds, for `string` and `array` schemas.
+pub fn Schema.length(move s: Schema, min_len: u64, max_len: u64) -> Schema {
+    s.min_len = .Some(min_len)
+    s.max_len = .Some(max_len)
+    s
+}
+
+/// Attach a custom string check. Return `.Some(message)` to reject a value;
+/// the message is fed back to the model on retry, so make it instructive.
+pub fn Schema.check_str(move s: Schema, check: fn(str) -> Option<str>) -> Schema {
+    s.check = .Some(check)
+    s
+}
+
+/// The JSON Schema (draft 2020-12 subset) for this schema, as JSON text.
+/// This is what `extract` sends in `response_format`, and what the model
+/// sees in the prompt when the endpoint only supports `json_object` mode.
+pub fn Schema.to_json_schema(s: Schema) -> str {
+    let out = schema_json(s)
+    out
+}
+
+fn quoted(text: str) -> str {
+    std.json.encode(text)
+}
+
+fn schema_json(s: Schema) -> str {
+    let out = "{"
+    let first = true
+    match s.kind {
+        .Str => {
+            let (o, f) = add(out, first, "\"type\":\"string\"")
+            out = o
+            first = f
+            if s.pattern is .Some(p) {
+                let (o2, f2) = add(out, first, "\"pattern\":${quoted(p)}")
+                out = o2
+                first = f2
+            }
+            if s.min_len is .Some(n) {
+                let (o2, f2) = add(out, first, "\"minLength\":$n")
+                out = o2
+                first = f2
+            }
+            if s.max_len is .Some(n) {
+                let (o2, f2) = add(out, first, "\"maxLength\":$n")
+                out = o2
+                first = f2
+            }
+        }
+        .Int => {
+            let (o, f) = add(out, first, "\"type\":\"integer\"")
+            out = o
+            first = f
+            out = add_bounds(out, s)
+        }
+        .Num => {
+            let (o, f) = add(out, first, "\"type\":\"number\"")
+            out = o
+            first = f
+            out = add_bounds(out, s)
+        }
+        .Bool => {
+            let (o, f) = add(out, first, "\"type\":\"boolean\"")
+            out = o
+            first = f
+        }
+        .Enum { values } => {
+            let (o, f) = add(out, first, "\"type\":\"string\"")
+            out = o
+            first = f
+            let list = "["
+            for i in 0..values.len() {
+                if i > 0 { list.push(",") }
+                list.push(quoted(values[i]))
+            }
+            list.push("]")
+            let (o2, f2) = add(out, first, "\"enum\":$list")
+            out = o2
+            first = f2
+        }
+        .Array { items } => {
+            let (o, f) = add(out, first, "\"type\":\"array\"")
+            out = o
+            first = f
+            let (o2, f2) = add(out, first, "\"items\":${schema_json(items.get())}")
+            out = o2
+            first = f2
+            if s.min_len is .Some(n) {
+                let (o3, f3) = add(out, first, "\"minItems\":$n")
+                out = o3
+                first = f3
+            }
+            if s.max_len is .Some(n) {
+                let (o3, f3) = add(out, first, "\"maxItems\":$n")
+                out = o3
+                first = f3
+            }
+        }
+        .Object { fields } => {
+            let (o, f) = add(out, first, "\"type\":\"object\"")
+            out = o
+            first = f
+            let props = "{"
+            let req = "["
+            let req_first = true
+            for i in 0..fields.len() {
+                let field = fields[i].clone()
+                if i > 0 { props.push(",") }
+                props.push("${quoted(field.name)}:${schema_json(field.schema)}")
+                if field.required {
+                    if !req_first { req.push(",") }
+                    req.push(quoted(field.name))
+                    req_first = false
+                }
+            }
+            props.push("}")
+            req.push("]")
+            let (o2, f2) = add(out, first, "\"properties\":$props")
+            out = o2
+            first = f2
+            let (o3, f3) = add(out, first, "\"required\":$req")
+            out = o3
+            first = f3
+            let (o4, f4) = add(out, first, "\"additionalProperties\":false")
+            out = o4
+            first = f4
+        }
+        .Optional { inner } => {
+            let (o, f) = add(out, first, "\"anyOf\":[${schema_json(inner.get())},{\"type\":\"null\"}]")
+            out = o
+            first = f
+        }
+    }
+    if s.description.len() > 0 {
+        let (o, f) = add(out, first, "\"description\":${quoted(s.description)}")
+        out = o
+        first = f
+    }
+    out.push("}")
+    out
+}
+
+fn add_bounds(out: str, s: Schema) -> str {
+    let acc = out.clone()
+    if s.min is .Some(n) { acc.push(",\"minimum\":$n") }
+    if s.max is .Some(n) { acc.push(",\"maximum\":$n") }
+    acc
+}
+
+fn add(out: str, first: bool, part: str) -> (str, bool) {
+    let acc = out.clone()
+    if !first { acc.push(",") }
+    acc.push(part)
+    (acc, false)
+}

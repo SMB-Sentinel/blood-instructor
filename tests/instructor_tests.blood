@@ -1,0 +1,140 @@
+namespace instructor.tests
+
+fn order_schema() -> instructor.Schema {
+    instructor.Schema.object([
+        instructor.Field.req("customer", instructor.Schema.string().length(1, 80)),
+        instructor.Field.req("phone", instructor.Schema.string().pattern("^01[0-9]{9}$")),
+        instructor.Field.req("product", instructor.Schema.string()),
+        instructor.Field.req("quantity", instructor.Schema.integer().range(1.0, 100.0)),
+        instructor.Field.opt("note", instructor.Schema.optional(instructor.Schema.string())),
+    ])
+}
+
+fn config() -> instructor.Config {
+    instructor.Config { model: "fake-model", max_retries: 2 }
+}
+
+test "valid reply passes on the first attempt" {
+    provide { instructor.Model.Fake(["{\"customer\":\"Rahim\",\"phone\":\"01000000000\",\"product\":\"kurti\",\"quantity\":2}"]) } {
+        let outcome = instructor.extract(order_schema(), "order", "2 kurti for Rahim 01000000000", config())?
+        assert outcome.attempts == 1
+        assert instructor.FakeCtrl.calls() == 1
+        if outcome.value.get_view("quantity") is .Some(qty) {
+            assert qty.as_i64() == .Some(2)
+        } else {
+            assert false
+        }
+    }
+}
+
+test "invalid reply is retried with the exact errors" {
+    provide { instructor.Model.Fake([
+        "{\"customer\":\"Rahim\",\"phone\":\"123\",\"product\":\"kurti\",\"quantity\":0}",
+        "{\"customer\":\"Rahim\",\"phone\":\"01000000000\",\"product\":\"kurti\",\"quantity\":2}",
+    ]) } {
+        let outcome = instructor.extract(order_schema(), "order", "order please", config())?
+        assert outcome.attempts == 2
+        let prompts = instructor.FakeCtrl.prompts()
+        assert prompts.len() == 2
+        assert prompts[1].contains("$.phone")
+        assert prompts[1].contains("$.quantity")
+    }
+}
+
+test "giving up after max_retries reports every issue" {
+    provide { instructor.Model.Fake(["not json", "{}", "{}"]) } {
+        let result = try instructor.extract(order_schema(), "order", "hi", config())
+        match result {
+            .Ok(_) => assert false,
+            .Err(err) => match err {
+                .Validation { issues, attempts, last_text } => {
+                    assert attempts == 3
+                    assert issues.len() == 4
+                    assert last_text == "{}"
+                }
+                _ => assert false,
+            },
+        }
+    }
+}
+
+test "validator collects type, enum, unknown and nested issues" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+        instructor.Field.req("items", instructor.Schema.array(
+            instructor.Schema.object([instructor.Field.req("qty", instructor.Schema.integer())]),
+        )),
+    ])
+    let issues = instructor.validate_text(schema, "{\"status\":\"pending\",\"items\":[{\"qty\":\"two\"}],\"extra\":1}")
+    assert issues.len() == 3
+    let text = instructor.issues_text(issues)
+    assert text.contains("$.status")
+    assert text.contains("$.items[0].qty")
+    assert text.contains("$.extra")
+}
+
+test "json schema text carries required fields and bounds" {
+    let text = order_schema().to_json_schema()
+    assert text.contains("\"additionalProperties\":false")
+    assert text.contains("\"phone\"")
+    assert text.contains("\"minimum\":1")
+    assert text.contains("\"pattern\":\"^01[0-9]{9}$\"")
+}
+
+test "code fences are stripped before parsing" {
+    assert instructor.strip_fences("```json\n{\"a\":1}\n```") == "{\"a\":1}"
+    assert instructor.strip_fences(" {\"a\":1} ") == "{\"a\":1}"
+}
+
+@derive(std.Json, std.Eq, std.Show)
+struct Ticket {
+    category: str,
+    priority: u64,
+}
+
+test "typed extraction decodes into a struct" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("category", instructor.Schema.enumeration(["billing", "bug", "other"])),
+        instructor.Field.req("priority", instructor.Schema.integer().range(1.0, 5.0)),
+    ])
+    provide { instructor.Model.Fake(["{\"category\":\"billing\",\"priority\":4}"]) } {
+        let ticket = instructor.extract_typed<Ticket>(schema, "ticket", "charged twice!", config())?
+        assert ticket == Ticket { category: "billing", priority: 4 }
+    }
+}
+
+test "array length limits are enforced" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("tags", instructor.Schema.array(instructor.Schema.string()).length(1, 2)),
+    ])
+    assert instructor.validate_text(schema, "{\"tags\":[]}").len() == 1
+    assert instructor.validate_text(schema, "{\"tags\":[\"a\",\"b\",\"c\"]}").len() == 1
+    assert instructor.validate_text(schema, "{\"tags\":[\"a\"]}").len() == 0
+}
+
+test "nested objects and optional null validate" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("address", instructor.Schema.object([
+            instructor.Field.req("city", instructor.Schema.string()),
+            instructor.Field.opt("zip", instructor.Schema.optional(instructor.Schema.string())),
+        ])),
+        instructor.Field.req("status", instructor.Schema.enumeration(["new", "paid"])),
+    ])
+    assert instructor.validate_text(schema, "{\"address\":{\"city\":\"Dhaka\",\"zip\":null},\"status\":\"paid\"}").len() == 0
+    let issues = instructor.validate_text(schema, "{\"address\":{\"zip\":\"1207\"},\"status\":\"shipped\"}")
+    assert issues.len() == 2
+    let text = instructor.issues_text(issues)
+    assert text.contains("$.address.city")
+    assert text.contains("$.status")
+}
+
+test "enum mistake is retried and fixed" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+    ])
+    provide { instructor.Model.Fake(["{\"status\":\"pending\"}", "{\"status\":\"open\"}"]) } {
+        let outcome = instructor.extract(schema, "ticket", "status?", config())?
+        assert outcome.attempts == 2
+        assert instructor.FakeCtrl.prompts()[1].contains("$.status")
+    }
+}

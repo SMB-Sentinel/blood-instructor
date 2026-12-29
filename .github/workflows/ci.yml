@@ -1,0 +1,17 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: acifani/setup-blood@v1
+        with:
+          blood-version: 0.0.26
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood lint
+      - run: blood test

@@ -1,0 +1,196 @@
+namespace instructor
+
+/// One validation problem. `path` is a JSON path such as `$.items[2].qty`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Issue {
+    pub path: str,
+    pub message: str,
+}
+
+/// Every problem with `value` against `schema`; empty means it fits.
+/// All problems are collected, not just the first, so one retry can fix
+/// everything at once.
+pub fn validate(schema: Schema, value: std.json.Value) -> Vec<Issue> {
+    let issues: Vec<Issue> = []
+    check(schema, value, "$", mut issues)
+    issues
+}
+
+/// Parse `text` as JSON and validate it. Unparseable text is one issue.
+pub fn validate_text(schema: Schema, text: str) -> Vec<Issue> {
+    let parsed = try std.json.Value.parse(text)
+    match parsed {
+        .Ok(value) => validate(schema, value),
+        .Err(_) => [Issue { path: "$", message: "response is not valid JSON" }],
+    }
+}
+
+/// The issues as plain lines, ready to send back to the model.
+pub fn issues_text(issues: Vec<Issue>) -> str {
+    let out = ""
+    for i in 0..issues.len() {
+        let issue = issues[i].clone()
+        out.push("- ${issue.path}: ${issue.message}\n")
+    }
+    out
+}
+
+fn kind_name(value: std.json.Value) -> str {
+    match value.kind() {
+        .Null => "null",
+        .Bool => "boolean",
+        .Number => "number",
+        .Str => "string",
+        .Array => "array",
+        .Object => "object",
+    }
+}
+
+fn wrong(mut issues: Vec<Issue>, path: str, want: str, value: std.json.Value) {
+    issues.push(Issue { path: path.clone(), message: "expected $want, got ${kind_name(value)}" })
+}
+
+fn check(schema: Schema, value: std.json.Value, path: str, mut issues: Vec<Issue>) {
+    match schema.kind {
+        .Str => check_string(schema, value, path, mut issues),
+        .Int => {
+            if value.kind() != .Number {
+                wrong(mut issues, path, "integer", value)
+            } else if value.as_i64() is .None && value.as_u64() is .None {
+                issues.push(Issue { path: path.clone(), message: "expected integer, got a non-integer number" })
+            } else {
+                check_bounds(schema, value, path, mut issues)
+            }
+        }
+        .Num => {
+            if value.kind() != .Number {
+                wrong(mut issues, path, "number", value)
+            } else {
+                check_bounds(schema, value, path, mut issues)
+            }
+        }
+        .Bool => {
+            if value.kind() != .Bool { wrong(mut issues, path, "boolean", value) }
+        }
+        .Enum { values } => {
+            if value.as_str() is .Some(text) {
+                let ok = false
+                for i in 0..values.len() {
+                    if values[i] == text { ok = true }
+                }
+                if !ok {
+                    let list = ""
+                    for i in 0..values.len() {
+                        if i > 0 { list.push(", ") }
+                        list.push(values[i])
+                    }
+                    issues.push(Issue { path: path.clone(), message: "expected one of [$list], got \"$text\"" })
+                }
+            } else {
+                wrong(mut issues, path, "string", value)
+            }
+        }
+        .Array { items } => {
+            if value.kind() != .Array {
+                wrong(mut issues, path, "array", value)
+            } else {
+                check_len(schema, value.len(), path, mut issues)
+                for i in 0..value.len() {
+                    if value.at_view(i) is .Some(item) {
+                        check(items.get(), item.clone(), "$path[$i]", mut issues)
+                    }
+                }
+            }
+        }
+        .Object { fields } => check_object(fields, value, path, mut issues),
+        .Optional { inner } => {
+            if value.kind() != .Null {
+                check(inner.get(), value, path, mut issues)
+            }
+        }
+    }
+}
+
+fn check_string(schema: Schema, value: std.json.Value, path: str, mut issues: Vec<Issue>) {
+    if value.as_str() is .Some(text) {
+        check_len(schema, text.len(), path, mut issues)
+        if schema.pattern is .Some(pattern) {
+            let compiled = try regex.Matcher.compile(pattern, regex.CompileOptions {})
+            match compiled {
+                .Ok(matcher) => {
+                    let bytes = std.bytes.of_str(text)
+                    if !matcher.is_match_bytes_at(bytes, 0) {
+                        issues.push(Issue { path: path.clone(), message: "string \"$text\" does not match pattern $pattern" })
+                    }
+                }
+                .Err(_) => issues.push(Issue { path: path.clone(), message: "schema pattern is not a valid regular expression: $pattern" }),
+            }
+        }
+        if schema.check is .Some(check_fn) {
+            if check_fn(text) is .Some(message) {
+                issues.push(Issue { path: path.clone(), message: message.clone() })
+            }
+        }
+    } else {
+        wrong(mut issues, path, "string", value)
+    }
+}
+
+fn check_bounds(schema: Schema, value: std.json.Value, path: str, mut issues: Vec<Issue>) {
+    if value.as_f64() is .Some(n) {
+        if schema.min is .Some(min) {
+            if n < min {
+                issues.push(Issue { path: path.clone(), message: "expected a number >= $min, got $n" })
+            }
+        }
+        if schema.max is .Some(max) {
+            if n > max {
+                issues.push(Issue { path: path.clone(), message: "expected a number <= $max, got $n" })
+            }
+        }
+    }
+}
+
+fn check_len(schema: Schema, len: u64, path: str, mut issues: Vec<Issue>) {
+    if schema.min_len is .Some(min_len) {
+        if len < min_len {
+            issues.push(Issue { path: path.clone(), message: "expected length >= $min_len, got $len" })
+        }
+    }
+    if schema.max_len is .Some(max_len) {
+        if len > max_len {
+            issues.push(Issue { path: path.clone(), message: "expected length <= $max_len, got $len" })
+        }
+    }
+}
+
+fn check_object(fields: Vec<Field>, value: std.json.Value, path: str, mut issues: Vec<Issue>) {
+    if value.kind() != .Object {
+        wrong(mut issues, path, "object", value)
+        return
+    }
+    for i in 0..fields.len() {
+        let field = fields[i].clone()
+        if value.get_view(field.name) is .Some(member) {
+            check(field.schema, member.clone(), "$path.${field.name}", mut issues)
+        } else if field.required {
+            issues.push(Issue { path: "$path.${field.name}", message: "missing required field" })
+        }
+    }
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let key = keys[i].clone()
+                let known = false
+                for j in 0..fields.len() {
+                    if fields[j].name == key { known = true }
+                }
+                if !known {
+                    issues.push(Issue { path: "$path.$key", message: "unknown field; remove it" })
+                }
+            }
+            let _ = values.len()
+        }
+        _ => {}
+    }
+}
