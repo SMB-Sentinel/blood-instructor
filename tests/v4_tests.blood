@@ -1,0 +1,699 @@
+namespace instructor.tests
+
+fn cfg4() -> instructor.Config {
+    instructor.Config { model: "fake-model", max_retries: 2 }
+}
+
+fn status_schema() -> instructor.Schema {
+    instructor.Schema.object([
+        instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+    ])
+}
+
+fn req4(mode: instructor.Mode, schema_json: str) -> instructor.ChatRequest {
+    instructor.ChatRequest {
+        model: "test-model",
+        messages: [
+            instructor.Message { role: "system", content: "sys instructions" },
+            instructor.Message { role: "user", content: "hi" },
+            instructor.Message { role: "assistant", content: "{\"status\":\"pending\"}" },
+            instructor.Message { role: "user", content: "fix it" },
+        ],
+        schema_name: "ticket",
+        schema_json: schema_json.clone(),
+        mode: mode,
+    }
+}
+
+fn stub_config(status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(
+        http.StubReply.Ok { status: status, body: std.bytes.of_str(body) },
+    )
+}
+
+fn stub_body(req: http.ClientRequest) -> str {
+    match req.body {
+        .Json { data } => data.clone(),
+        _ => "",
+    }
+}
+
+test "new openai-compatible presets set base urls" {
+    assert instructor.Config.mistral("m", "k").base_url == "https://api.mistral.ai/openai/v1"
+    assert instructor.Config.xai("m", "k").base_url == "https://api.x.ai/v1"
+    assert instructor.Config.fireworks("m", "k").base_url == "https://api.fireworks.ai/inference/v1"
+    assert instructor.Config.cerebras("m", "k").base_url == "https://api.cerebras.ai/v1"
+    assert instructor.Config.sambanova("m", "k").base_url == "https://api.sambanova.ai/v1"
+    assert instructor.Config.deepinfra("m", "k").base_url == "https://api.deepinfra.com/v1/openai"
+    assert instructor.Config.perplexity("m", "k").base_url == "https://api.perplexity.ai"
+    assert instructor.Config.mistral("m", "k").provider == .OpenAiCompat
+}
+
+test "anthropic and gemini presets set provider and base url" {
+    let anthropic = instructor.Config.anthropic("m", "k")
+    assert anthropic.provider == .Anthropic
+    assert anthropic.base_url == "https://api.anthropic.com"
+    let gemini = instructor.Config.gemini("m", "k")
+    assert gemini.provider == .Gemini
+    assert gemini.base_url == "https://generativelanguage.googleapis.com"
+}
+
+test "anthropic body: system on top, forced strict tool, max_tokens default" {
+    let body = instructor.build_anthropic_body(req4(.JsonSchema, status_schema().to_json_schema()))
+    assert body.contains("\"max_tokens\":4096")
+    assert body.contains("\"system\":\"sys instructions\"")
+    assert !body.contains("\"role\":\"system\"")
+    assert body.contains("\"role\":\"assistant\"")
+    assert body.contains("\"tools\":[{\"name\":\"ticket\"")
+    assert body.contains("\"strict\":true")
+    assert body.contains("\"tool_choice\":{\"type\":\"tool\",\"name\":\"ticket\",\"disable_parallel_tool_use\":true}")
+    assert body.contains("\"input_schema\":{\"type\":\"object\"")
+    let parsed = try std.json.Value.parse(body)
+    assert parsed is .Ok(_)
+}
+
+test "anthropic body: explicit limits, md_json has no tool, wrap and map rules" {
+    let req = req4(.MdJson, status_schema().to_json_schema())
+    req.temperature = .Some(0.5)
+    req.max_tokens = .Some(100)
+    let body = instructor.build_anthropic_body(req)
+    assert body.contains("\"max_tokens\":100")
+    assert body.contains("\"temperature\":0.5")
+    assert !body.contains("\"tools\"")
+    assert !body.contains("tool_choice")
+    // Non-object root schema is wrapped in a value envelope.
+    let wrapped = instructor.build_anthropic_body(req4(.Tools, "{\"type\":\"string\"}"))
+    assert wrapped.contains("\"value\":{\"type\":\"string\"}")
+    assert wrapped.contains("\"required\":[\"value\"]")
+    // A map schema cannot be strict; the tool is still forced.
+    let map_body = instructor.build_anthropic_body(
+        req4(.JsonSchema, instructor.Schema.map(instructor.Schema.integer()).to_json_schema()),
+    )
+    assert !map_body.contains("\"strict\":true")
+    assert map_body.contains("tool_choice")
+}
+
+test "anthropic parse: tool_use input and cache-aware usage" {
+    let completion = instructor.parse_anthropic_completion(
+        r#"{"content":[{"type":"text","text":"note"},{"type":"tool_use","name":"ticket","input":{"status":"open"}}],"stop_reason":"tool_use","usage":{"input_tokens":10,"cache_creation_input_tokens":3,"cache_read_input_tokens":2,"output_tokens":5}}"#,
+    )?
+    assert completion.text == "{\"status\":\"open\"}"
+    assert completion.finish_reason == "tool_use"
+    assert completion.usage.prompt_tokens == 15
+    assert completion.usage.completion_tokens == 5
+    assert completion.usage.total_tokens == 20
+}
+
+test "anthropic parse: text fallback, refusal, max_tokens, error body" {
+    let text = instructor.parse_anthropic_completion(
+        r#"{"content":[{"type":"text","text":"{\"status\":"},{"type":"text","text":"\"open\"}"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}"#,
+    )?
+    assert text.text == "{\"status\":\"open\"}"
+    assert text.finish_reason == "end_turn"
+    let truncated = instructor.parse_anthropic_completion(
+        r#"{"content":[{"type":"text","text":"{\"status\":\"op"}],"stop_reason":"max_tokens"}"#,
+    )?
+    assert truncated.finish_reason == "length"
+    let refused = try instructor.parse_anthropic_completion(
+        r#"{"content":[{"type":"text","text":"I cannot"}],"stop_reason":"refusal"}"#,
+    )
+    match refused {
+        .Ok(_) => assert false,
+        .Err(err) => match err {
+            .BadResponse { message } => assert message.contains("refused"),
+            _ => assert false,
+        },
+    }
+    let errored = try instructor.parse_anthropic_completion(
+        r#"{"type":"error","error":{"type":"authentication_error","message":"bad key"}}"#,
+    )
+    match errored {
+        .Ok(_) => assert false,
+        .Err(err) => match err {
+            .BadResponse { message } => {
+                assert message.contains("authentication_error")
+                assert message.contains("bad key")
+            }
+            _ => assert false,
+        },
+    }
+}
+
+test "gemini body: system instruction, model role, schema config" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("phone", instructor.Schema.string().pattern("^01[0-9]{9}$").length(11, 11)),
+    ])
+    let req = req4(.JsonSchema, schema.to_json_schema())
+    req.temperature = .Some(0.0)
+    req.max_tokens = .Some(200)
+    let body = instructor.build_gemini_body(req)
+    assert body.contains("\"systemInstruction\":{\"parts\":[{\"text\":\"sys instructions\"}]}")
+    assert body.contains("\"role\":\"model\"")
+    assert !body.contains("\"role\":\"assistant\"")
+    assert !body.contains("\"role\":\"system\"")
+    assert body.contains("\"responseMimeType\":\"application/json\"")
+    assert body.contains("\"responseJsonSchema\":")
+    // pattern/minLength/maxLength are not Gemini keywords: stripped.
+    assert !body.contains("pattern")
+    assert !body.contains("minLength")
+    assert body.contains("\"maxOutputTokens\":200")
+    let parsed = try std.json.Value.parse(body)
+    assert parsed is .Ok(_)
+}
+
+test "gemini body: md_json sends no schema config" {
+    let body = instructor.build_gemini_body(req4(.MdJson, status_schema().to_json_schema()))
+    assert !body.contains("responseJsonSchema")
+    assert !body.contains("responseMimeType")
+    assert !body.contains("generationConfig")
+}
+
+test "gemini parse: text parts, thought skipped, usage" {
+    let completion = instructor.parse_gemini_completion(
+        r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"thinking","thought":true},{"text":"{\"status\":"},{"text":"\"open\"}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4,"thoughtsTokenCount":6,"totalTokenCount":20}}"#,
+    )?
+    assert completion.text == "{\"status\":\"open\"}"
+    assert completion.finish_reason == "stop"
+    assert completion.usage.prompt_tokens == 10
+    assert completion.usage.completion_tokens == 10
+    assert completion.usage.total_tokens == 20
+}
+
+test "gemini parse: max tokens, safety, block reason, error body" {
+    let truncated = instructor.parse_gemini_completion(
+        r#"{"candidates":[{"content":{"parts":[{"text":"{\"status\":\"op"}]},"finishReason":"MAX_TOKENS"}]}"#,
+    )?
+    assert truncated.finish_reason == "length"
+    let safety = try instructor.parse_gemini_completion(
+        r#"{"candidates":[{"finishReason":"SAFETY"}]}"#,
+    )
+    match safety {
+        .Ok(_) => assert false,
+        .Err(err) => match err {
+            .BadResponse { message } => assert message.contains("SAFETY"),
+            _ => assert false,
+        },
+    }
+    let blocked = try instructor.parse_gemini_completion(
+        r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#,
+    )
+    match blocked {
+        .Ok(_) => assert false,
+        .Err(err) => match err {
+            .BadResponse { message } => assert message.contains("blocked"),
+            _ => assert false,
+        },
+    }
+    let errored = try instructor.parse_gemini_completion(
+        r#"{"error":{"code":400,"message":"bad schema","status":"INVALID_ARGUMENT"}}"#,
+    )
+    match errored {
+        .Ok(_) => assert false,
+        .Err(err) => match err {
+            .BadResponse { message } => {
+                assert message.contains("INVALID_ARGUMENT")
+                assert message.contains("bad schema")
+            }
+            _ => assert false,
+        },
+    }
+}
+
+test "gemini schema conversion strips unsupported keywords recursively" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("pattern", instructor.Schema.string().pattern("^a+$").length(1, 5)),
+        instructor.Field.req("qty", instructor.Schema.integer().range(1.0, 9.0).default_int(1)),
+        instructor.Field.req("tags", instructor.Schema.array(instructor.Schema.string().length(1, 3)).length(0, 4)),
+        instructor.Field.opt("note", instructor.Schema.optional(instructor.Schema.string())),
+    ])
+    let converted = instructor.gemini_schema_json(schema.to_json_schema())
+    // A property literally named "pattern" survives; the keyword does not.
+    assert converted.contains("\"pattern\":{\"type\":\"string\"}")
+    assert !converted.contains("^a+$")
+    assert !converted.contains("minLength")
+    assert !converted.contains("\"default\"")
+    assert converted.contains("\"minimum\":1")
+    assert converted.contains("\"maxItems\":4")
+    assert converted.contains("\"anyOf\"")
+    assert converted.contains("\"additionalProperties\":false")
+    assert converted.contains("\"required\":[\"pattern\",\"qty\",\"tags\",\"note\"]")
+    // Unparseable input passes through unchanged.
+    assert instructor.gemini_schema_json("not json") == "not json"
+}
+
+test "union validates any branch and emits anyOf" {
+    let schema = instructor.Schema.union([
+        instructor.Schema.object([
+            instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+        ]),
+        instructor.Schema.object([
+            instructor.Field.req("error", instructor.Schema.string()),
+        ]),
+    ])
+    assert instructor.validate_text(schema, "{\"status\":\"open\"}").len() == 0
+    assert instructor.validate_text(schema, "{\"error\":\"nope\"}").len() == 0
+    assert schema.to_json_schema().contains("\"anyOf\":[{\"type\":\"object\"")
+    assert instructor.schema_errors(schema).len() == 0
+}
+
+test "union failure lists branches; empty and broken branches are schema errors" {
+    let schema = instructor.Schema.union([
+        instructor.Schema.object([
+            instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+        ]),
+        instructor.Schema.object([
+            instructor.Field.req("error", instructor.Schema.string()),
+        ]),
+    ])
+    let issues = instructor.validate_text(schema, "{\"status\":\"pending\"}")
+    assert issues.len() == 1
+    let text = instructor.issues_text(issues)
+    assert text.contains("does not match any union branch")
+    assert text.contains("branch 1:")
+    assert text.contains("branch 2:")
+    let empty = instructor.Schema.union([])
+    assert instructor.issues_text(instructor.schema_errors(empty)).contains("union has no branches")
+    let broken = instructor.Schema.union([
+        instructor.Schema.string(),
+        instructor.Schema.integer().range(9.0, 1.0),
+    ])
+    let errors = instructor.issues_text(instructor.schema_errors(broken))
+    assert errors.contains("$|1")
+    assert errors.contains("schema error")
+}
+
+test "union defaults come from the matching branch and extract retries" {
+    let schema = instructor.Schema.union([
+        instructor.Schema.object([
+            instructor.Field.req("name", instructor.Schema.string()),
+            instructor.Field.req("qty", instructor.Schema.integer().default_int(1)),
+        ]),
+        instructor.Schema.object([
+            instructor.Field.req("error", instructor.Schema.string()),
+        ]),
+    ])
+    let filled = instructor.apply_defaults(schema, match try std.json.Value.parse("{\"name\":\"kurti\"}") {
+        .Ok(value) => value,
+        .Err(_) => std.json.Value.Null,
+    })
+    assert std.json.encode(filled).contains("\"qty\":1")
+    provide { instructor.Model.Fake(["{\"status\":\"pending\"}", "{\"error\":\"out of stock\"}"]) } {
+        let outcome = instructor.extract(schema, "result", "order", cfg4())?
+        assert outcome.attempts == 2
+        assert outcome.text.contains("out of stock")
+    }
+}
+
+test "map validates values, emits additionalProperties schema, bounds entries" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("scores", instructor.Schema.map(
+            instructor.Schema.integer().range(0.0, 100.0),
+        ).length(1, 3)),
+    ])
+    assert instructor.validate_text(schema, "{\"scores\":{\"math\":90,\"english\":85}}").len() == 0
+    let issues = instructor.validate_text(schema, "{\"scores\":{\"math\":140}}")
+    assert issues.len() == 1
+    assert instructor.issues_text(issues).contains("$.scores[\"math\"]")
+    assert instructor.validate_text(schema, "{\"scores\":{}}").len() == 1
+    assert instructor.validate_text(schema, "{\"scores\":[1,2]}").len() == 1
+    let text = schema.to_json_schema()
+    assert text.contains("\"additionalProperties\":{\"type\":\"integer\"")
+    assert text.contains("\"minProperties\":1")
+    assert text.contains("\"maxProperties\":3")
+}
+
+test "map defaults inside values, duplicate keys, broken value schema" {
+    let schema = instructor.Schema.map(instructor.Schema.object([
+        instructor.Field.req("name", instructor.Schema.string()),
+        instructor.Field.req("qty", instructor.Schema.integer().default_int(1)),
+    ]))
+    let filled = instructor.apply_defaults(schema, match try std.json.Value.parse("{\"a\":{\"name\":\"kurti\"}}") {
+        .Ok(value) => value,
+        .Err(_) => std.json.Value.Null,
+    })
+    assert std.json.encode(filled).contains("\"qty\":1")
+    let dup = instructor.validate_text(
+        instructor.Schema.map(instructor.Schema.integer()),
+        "{\"a\":1,\"a\":2}",
+    )
+    assert instructor.issues_text(dup).contains("duplicate key")
+    let broken = instructor.Schema.map(instructor.Schema.enumeration([]))
+    assert instructor.issues_text(instructor.schema_errors(broken)).contains("$.*")
+}
+
+test "map extraction through the retry loop" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("scores", instructor.Schema.map(instructor.Schema.integer())),
+    ])
+    provide { instructor.Model.Fake([
+        "{\"scores\":{\"math\":\"ninety\"}}",
+        "{\"scores\":{\"math\":90}}",
+    ]) } {
+        let outcome = instructor.extract(schema, "scores", "scores please", cfg4())?
+        assert outcome.attempts == 2
+        assert outcome.text.contains("\"math\":90")
+    }
+}
+
+test "cache hit: identical second extract does not call the model" {
+    provide {
+        instructor.Model.Fake(["{\"status\":\"open\"}"]),
+        instructor.Model.Cached(8),
+    } {
+        let first = instructor.extract(status_schema(), "ticket", "hi", cfg4())?
+        let second = instructor.extract(status_schema(), "ticket", "hi", cfg4())?
+        assert first.text == second.text
+        assert instructor.FakeCtrl.calls() == 1
+        let stats = instructor.CacheCtrl.stats()
+        assert stats.hits == 1
+        assert stats.misses == 1
+        assert stats.size == 1
+        assert stats.capacity == 8
+    }
+}
+
+test "cache evicts least recently used and refreshes on hit" {
+    provide {
+        instructor.Model.Fake([
+            "{\"status\":\"open\"}", "{\"status\":\"open\"}", "{\"status\":\"open\"}",
+            "{\"status\":\"open\"}", "{\"status\":\"open\"}",
+        ]),
+        instructor.Model.Cached(2),
+    } {
+        let _a = instructor.extract(status_schema(), "ticket", "a", cfg4())?
+        let _b = instructor.extract(status_schema(), "ticket", "b", cfg4())?
+        let _a2 = instructor.extract(status_schema(), "ticket", "a", cfg4())?
+        let _c = instructor.extract(status_schema(), "ticket", "c", cfg4())?
+        // b was least recently used and got evicted by c.
+        let _b2 = instructor.extract(status_schema(), "ticket", "b", cfg4())?
+        let _c2 = instructor.extract(status_schema(), "ticket", "c", cfg4())?
+        let _a3 = instructor.extract(status_schema(), "ticket", "a", cfg4())?
+        assert instructor.FakeCtrl.calls() == 5
+        let stats = instructor.CacheCtrl.stats()
+        assert stats.hits == 2
+        assert stats.misses == 5
+        assert stats.size == 2
+    }
+}
+
+test "cache clear and zero capacity disable storing" {
+    provide {
+        instructor.Model.Fake([
+            "{\"status\":\"open\"}", "{\"status\":\"open\"}",
+            "{\"status\":\"open\"}", "{\"status\":\"open\"}",
+        ]),
+        instructor.Model.Cached(4),
+    } {
+        let _one = instructor.extract(status_schema(), "ticket", "hi", cfg4())?
+        instructor.CacheCtrl.clear()
+        assert instructor.CacheCtrl.stats().size == 0
+        let _two = instructor.extract(status_schema(), "ticket", "hi", cfg4())?
+        assert instructor.FakeCtrl.calls() == 2
+    }
+    provide {
+        instructor.Model.Fake(["{\"status\":\"open\"}", "{\"status\":\"open\"}"]),
+        instructor.Model.Cached(0),
+    } {
+        let _one = instructor.extract(status_schema(), "ticket", "hi", cfg4())?
+        let _two = instructor.extract(status_schema(), "ticket", "hi", cfg4())?
+        assert instructor.FakeCtrl.calls() == 2
+        assert instructor.CacheCtrl.stats().size == 0
+    }
+}
+
+test "multimodal openai body: image parts, plain message unchanged" {
+    let plain = instructor.ChatRequest {
+        model: "m",
+        messages: [instructor.Message { role: "user", content: "hi" }],
+        schema_name: "s",
+        schema_json: "{}",
+        mode: .JsonObject,
+    }
+    let plain_body = instructor.build_request_body(plain)
+    assert plain_body.contains("\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]")
+    let with_image = instructor.ChatRequest {
+        model: "m",
+        messages: [instructor.Message {
+            role: "user",
+            content: "what is this?",
+            images: ["https://example.com/cat.png", "data:image/jpeg;base64,AAAA"],
+        }],
+        schema_name: "s",
+        schema_json: "{}",
+        mode: .JsonObject,
+    }
+    let body = instructor.build_request_body(with_image)
+    assert body.contains("\"type\":\"text\",\"text\":\"what is this?\"")
+    assert body.contains("\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.com/cat.png\"}")
+    assert body.contains("\"url\":\"data:image/jpeg;base64,AAAA\"")
+}
+
+test "multimodal anthropic body: url and base64 image blocks" {
+    let req = instructor.ChatRequest {
+        model: "m",
+        messages: [instructor.Message {
+            role: "user",
+            content: "describe",
+            images: ["https://example.com/cat.png", "data:image/png;base64,iVBORw0KGgo="],
+        }],
+        schema_name: "s",
+        schema_json: "{\"type\":\"object\"}",
+        mode: .JsonObject,
+    }
+    let body = instructor.build_anthropic_body(req)
+    assert body.contains("\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://example.com/cat.png\"}")
+    assert body.contains("\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgo=\"}")
+    assert body.contains("\"type\":\"text\",\"text\":\"describe\"")
+}
+
+test "multimodal gemini body: inlineData and fileData parts" {
+    let req = instructor.ChatRequest {
+        model: "m",
+        messages: [instructor.Message {
+            role: "user",
+            content: "describe",
+            images: ["data:image/webp;base64,UklGRg==", "https://example.com/cat.jpg"],
+        }],
+        schema_name: "s",
+        schema_json: "{\"type\":\"object\"}",
+        mode: .JsonObject,
+    }
+    let body = instructor.build_gemini_body(req)
+    assert body.contains("\"inlineData\":{\"mimeType\":\"image/webp\",\"data\":\"UklGRg==\"}")
+    assert body.contains("\"fileData\":{\"mimeType\":\"image/jpeg\",\"fileUri\":\"https://example.com/cat.jpg\"}")
+    assert body.contains("\"text\":\"describe\"")
+}
+
+test "extract_image attaches the image to the request" {
+    provide { instructor.Model.Fake(["{\"status\":\"open\"}"]) } {
+        let outcome = instructor.extract_image(
+            status_schema(),
+            "ticket",
+            "is this open?",
+            "https://example.com/sign.png",
+            cfg4(),
+        )?
+        assert outcome.attempts == 1
+        let requests = instructor.FakeCtrl.requests()
+        // system message first, then the image message.
+        assert requests[0].messages[1].images.len() == 1
+        assert requests[0].messages[1].images[0] == "https://example.com/sign.png"
+    }
+}
+
+test "extract_many returns per-item results in order" {
+    let cfg = instructor.Config { model: "fake-model", max_retries: 0 }
+    provide { instructor.Model.Fake([
+        "{\"status\":\"open\"}",
+        "{\"status\":\"pending\"}",
+        "{\"status\":\"closed\"}",
+    ]) } {
+        let results = instructor.extract_many(status_schema(), "ticket", ["one", "two", "three"], cfg)
+        assert results.len() == 3
+        if results[0] is .Ok(outcome) {
+            assert outcome.text.contains("open")
+        } else {
+            assert false
+        }
+        if results[1] is .Err(err) {
+            match err {
+                .Validation { attempts, .. } => assert attempts == 1,
+                _ => assert false,
+            }
+        } else {
+            assert false
+        }
+        if results[2] is .Ok(outcome) {
+            assert outcome.text.contains("closed")
+        } else {
+            assert false
+        }
+        assert instructor.FakeCtrl.calls() == 3
+    }
+}
+
+test "anthropic config retries through the fake and shapes the body" {
+    let cfg = instructor.Config.anthropic("claude-test", "test-key")
+    provide { instructor.Model.Fake([
+        "{\"status\":\"pending\"}",
+        "{\"status\":\"open\"}",
+    ]) } {
+        let outcome = instructor.extract(status_schema(), "ticket", "hi", cfg)?
+        assert outcome.attempts == 2
+        let requests = instructor.FakeCtrl.requests()
+        assert requests[1].provider == .Anthropic
+        let body = instructor.build_anthropic_body(requests[1].clone())
+        assert body.contains("\"role\":\"assistant\",\"content\":\"{\\\"status\\\":\\\"pending\\\"}\"")
+        assert body.contains("does not fit the schema")
+        assert body.contains("\"system\":")
+    }
+}
+
+test "gemini config retries through the fake and maps assistant to model" {
+    let cfg = instructor.Config.gemini("gemini-test", "test-key")
+    provide { instructor.Model.Fake([
+        "{\"status\":\"pending\"}",
+        "{\"status\":\"open\"}",
+    ]) } {
+        let outcome = instructor.extract(status_schema(), "ticket", "hi", cfg)?
+        assert outcome.attempts == 2
+        let requests = instructor.FakeCtrl.requests()
+        assert requests[1].provider == .Gemini
+        let body = instructor.build_gemini_body(requests[1].clone())
+        assert body.contains("\"role\":\"model\"")
+        assert body.contains("does not fit the schema")
+    }
+}
+
+test "stub transport: anthropic url, headers and tool body" {
+    let cfg = instructor.Config.anthropic("claude-test", "test-key")
+    provide {
+        http.Client.Stub(stub_config(200u16, r#"{"content":[{"type":"tool_use","name":"ticket","input":{"status":"open"}}],"stop_reason":"tool_use","usage":{"input_tokens":3,"output_tokens":2}}"#)),
+        instructor.Model.Http(cfg.clone()),
+    } {
+        let outcome = instructor.extract(status_schema(), "ticket", "hi", cfg)?
+        assert outcome.text.contains("open")
+        assert outcome.usage.total_tokens == 5
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1
+        assert requests[0].url == "https://api.anthropic.com/v1/messages"
+        assert requests[0].headers.get("x-api-key") == .Some("test-key")
+        assert requests[0].headers.get("anthropic-version") == .Some("2023-06-01")
+        assert requests[0].headers.get("Authorization") == .None
+        assert stub_body(requests[0].clone()).contains("tool_choice")
+    }
+}
+
+test "stub transport: gemini url and api key header" {
+    let cfg = instructor.Config.gemini("gemini-test", "test-key")
+    provide {
+        http.Client.Stub(stub_config(200u16, r#"{"candidates":[{"content":{"parts":[{"text":"{\"status\":\"open\"}"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}"#)),
+        instructor.Model.Http(cfg.clone()),
+    } {
+        let outcome = instructor.extract(status_schema(), "ticket", "hi", cfg)?
+        assert outcome.text.contains("open")
+        assert outcome.usage.total_tokens == 5
+        let requests = http.ClientStubCtrl.requests()
+        assert requests[0].url == "https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent"
+        assert requests[0].headers.get("x-goog-api-key") == .Some("test-key")
+        assert requests[0].headers.get("Authorization") == .None
+        assert stub_body(requests[0].clone()).contains("responseJsonSchema")
+    }
+}
+
+test "stub transport: bearer auth and custom headers override" {
+    let cfg = instructor.Config {
+        model: "test-model",
+        api_key: "test-key",
+        headers: [
+            instructor.Header { name: "x-org", value: "acme" },
+            instructor.Header { name: "Authorization", value: "Bearer override" },
+        ],
+    }
+    provide {
+        http.Client.Stub(stub_config(200u16, r#"{"choices":[{"message":{"content":"{\"status\":\"open\"}"},"finish_reason":"stop"}]}"#)),
+        instructor.Model.OpenAi(cfg.clone()),
+    } {
+        let outcome = instructor.extract(status_schema(), "ticket", "hi", cfg)?
+        assert outcome.text.contains("open")
+        let requests = http.ClientStubCtrl.requests()
+        assert requests[0].url == "https://api.openai.com/v1/chat/completions"
+        assert requests[0].headers.get("x-org") == .Some("acme")
+        assert requests[0].headers.get("Authorization") == .Some("Bearer override")
+    }
+}
+
+test "stub transport: http error body is preserved" {
+    let cfg = instructor.Config.anthropic("claude-test", "test-key")
+    provide {
+        http.Client.Stub(stub_config(401u16, r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#)),
+        instructor.Model.Http(cfg.clone()),
+    } {
+        let result = try instructor.extract(status_schema(), "ticket", "hi", cfg)
+        match result {
+            .Ok(_) => assert false,
+            .Err(err) => match err {
+                .Http { status, body } => {
+                    assert status == 401
+                    assert body.contains("authentication_error")
+                }
+                _ => assert false,
+            },
+        }
+    }
+}
+
+test "stub transport: invalid custom header is a transport error, nothing sent" {
+    let cfg = instructor.Config {
+        model: "test-model",
+        headers: [instructor.Header { name: "Bad Name", value: "x" }],
+    }
+    provide {
+        http.Client.Stub(stub_config(200u16, "{}")),
+        instructor.Model.Http(cfg.clone()),
+    } {
+        let result = try instructor.extract(status_schema(), "ticket", "hi", cfg)
+        match result {
+            .Ok(_) => assert false,
+            .Err(err) => match err {
+                .Transport { message } => assert message.contains("Bad Name"),
+                _ => assert false,
+            },
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "stub transport: anthropic max_tokens is incomplete, gemini safety is bad response" {
+    let anthropic_cfg = instructor.Config.anthropic("claude-test", "test-key")
+    provide {
+        http.Client.Stub(stub_config(200u16, r#"{"content":[{"type":"text","text":"{\"status\":\"op"}],"stop_reason":"max_tokens","usage":{"input_tokens":3,"output_tokens":2}}"#)),
+        instructor.Model.Http(anthropic_cfg.clone()),
+    } {
+        let result = try instructor.extract(status_schema(), "ticket", "hi", anthropic_cfg)
+        match result {
+            .Ok(_) => assert false,
+            .Err(err) => match err {
+                .Incomplete { finish_reason, attempts, .. } => {
+                    assert finish_reason == "length"
+                    assert attempts == 1
+                }
+                _ => assert false,
+            },
+        }
+    }
+    let gemini_cfg = instructor.Config.gemini("gemini-test", "test-key")
+    provide {
+        http.Client.Stub(stub_config(200u16, r#"{"candidates":[{"finishReason":"SAFETY"}]}"#)),
+        instructor.Model.Http(gemini_cfg.clone()),
+    } {
+        let result = try instructor.extract(status_schema(), "ticket", "hi", gemini_cfg)
+        match result {
+            .Ok(_) => assert false,
+            .Err(err) => match err {
+                .BadResponse { message } => assert message.contains("SAFETY"),
+                _ => assert false,
+            },
+        }
+    }
+}

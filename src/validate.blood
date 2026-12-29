@@ -86,7 +86,7 @@ fn collect_schema_errors(schema: Schema, path: str, depth: u64, mut issues: Vec<
     // Constraints on the wrong kind would otherwise be silently ignored.
     let is_number = match schema.kind { .Int => true, .Num => true, _ => false }
     let is_string = match schema.kind { .Str => true, _ => false }
-    let has_length = match schema.kind { .Str => true, .Array { .. } => true, _ => false }
+    let has_length = match schema.kind { .Str => true, .Array { .. } => true, .Map { .. } => true, _ => false }
     if (schema.min is .Some(_) || schema.max is .Some(_)) && !is_number {
         schema_issue(mut issues, path, "range bounds only apply to integer/number schemas")
     }
@@ -103,7 +103,7 @@ fn collect_schema_errors(schema: Schema, path: str, depth: u64, mut issues: Vec<
         schema_issue(mut issues, path, "check_str only applies to string schemas")
     }
     if (schema.min_len is .Some(_) || schema.max_len is .Some(_)) && !has_length {
-        schema_issue(mut issues, path, "length bounds only apply to string/array schemas")
+        schema_issue(mut issues, path, "length bounds only apply to string/array/map schemas")
     }
     match schema.kind {
         .Enum { values } => {
@@ -130,6 +130,15 @@ fn collect_schema_errors(schema: Schema, path: str, depth: u64, mut issues: Vec<
             }
         }
         .Optional { inner } => collect_schema_errors(inner.get(), path, depth + 1, mut issues),
+        .Union { branches } => {
+            if branches.len() == 0 {
+                schema_issue(mut issues, path, "union has no branches")
+            }
+            for i in 0..branches.len() {
+                collect_schema_errors(branches[i], "$path|$i", depth + 1, mut issues)
+            }
+        }
+        .Map { values } => collect_schema_errors(values.get(), "$path.*", depth + 1, mut issues),
         _ => {}
     }
     // A default must itself fit the schema (with nested defaults
@@ -271,6 +280,8 @@ fn check(schema: Schema, value: std.json.Value, path: str, context: Context, dep
             }
         }
         .Object { fields } => check_object(fields, value, path, context, depth, mut issues),
+        .Union { branches } => check_union(branches, value, path, context, depth, mut issues),
+        .Map { values } => check_map(schema, values.get(), value, path, context, depth, mut issues),
         .Optional { inner } => {
             if value.kind() != .Null {
                 check(inner.get(), value, path, context, depth + 1, mut issues)
@@ -281,6 +292,59 @@ fn check(schema: Schema, value: std.json.Value, path: str, context: Context, dep
         if check_fn(value, context) is .Some(message) {
             issues.push(Issue { path: path.clone(), message: truncate(message.clone()) })
         }
+    }
+}
+
+/// A union passes when any branch passes with no issues. When none
+/// does, one issue names every branch and its first problem, so the
+/// retry prompt tells the model all the shapes it may send.
+fn check_union(branches: Vec<Schema>, value: std.json.Value, path: str, context: Context, depth: u64, mut issues: Vec<Issue>) {
+    if branches.len() == 0 {
+        // Reported by schema_errors; nothing can match.
+        return
+    }
+    let summary = ""
+    for i in 0..branches.len() {
+        let branch_issues: Vec<Issue> = []
+        check(branches[i], value, path, context, depth + 1, mut branch_issues)
+        if branch_issues.len() == 0 {
+            return
+        }
+        if i > 0 { summary.push("; ") }
+        let first = branch_issues[0].clone()
+        summary.push("branch ${i + 1}: ${first.path} ${first.message}")
+        if summary.len() > 300 { break }
+    }
+    issues.push(Issue {
+        path: path.clone(),
+        message: "does not match any union branch (${truncate(summary)})",
+    })
+}
+
+/// A map is an object whose every value fits the value schema.
+/// Duplicate keys are flagged, like duplicate object fields.
+fn check_map(schema: Schema, values: Schema, value: std.json.Value, path: str, context: Context, depth: u64, mut issues: Vec<Issue>) {
+    if value.kind() != .Object {
+        wrong(mut issues, path, "object", value)
+        return
+    }
+    check_len(schema, value.len(), path, mut issues)
+    match value {
+        .Object { keys, values: members } => {
+            for i in 0..keys.len() {
+                let key = keys[i].clone()
+                for j in i + 1..keys.len() {
+                    if keys[j] == key {
+                        issues.push(Issue {
+                            path: "$path[${std.json.encode(truncate(key))}]",
+                            message: "duplicate key; send it once",
+                        })
+                    }
+                }
+                check(values, members[i].clone(), "$path[${std.json.encode(key)}]", context, depth + 1, mut issues)
+            }
+        }
+        _ => {}
     }
 }
 
@@ -487,6 +551,42 @@ fn defaults_json(schema: Schema, value: std.json.Value, depth: u64) -> str {
                 }
             }
             out.push("]")
+            out
+        }
+        .Union { branches } => {
+            // Defaults come from the first branch the (default-filled)
+            // value fits; if no branch fits, keep the value as-is and
+            // let the validator report it.
+            for i in 0..branches.len() {
+                let filled = defaults_json(branches[i], value, depth + 1)
+                let parsed = try std.json.Value.parse(filled)
+                if parsed is .Ok(candidate) {
+                    let problems: Vec<Issue> = []
+                    check(branches[i], candidate, "$", Context.empty(), depth + 1, mut problems)
+                    if problems.len() == 0 {
+                        return filled
+                    }
+                }
+            }
+            std.json.encode(value)
+        }
+        .Map { values } => {
+            if value.kind() != .Object {
+                return std.json.encode(value)
+            }
+            let out = "{"
+            let first = true
+            match value {
+                .Object { keys, values: members } => {
+                    for i in 0..keys.len() {
+                        if !first { out.push(",") }
+                        first = false
+                        out.push("${std.json.encode(keys[i])}:${defaults_json(values.get(), members[i].clone(), depth + 1)}")
+                    }
+                }
+                _ => {}
+            }
+            out.push("}")
             out
         }
         .Optional { inner } => {

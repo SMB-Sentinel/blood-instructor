@@ -15,6 +15,32 @@ pub enum Mode {
     MdJson,
 }
 
+/// Which wire protocol the endpoint speaks. `OpenAiCompat` is the
+/// OpenAI chat-completions shape (OpenAI itself plus Groq, OpenRouter,
+/// Together, DeepSeek, Mistral, xAI, Fireworks, Cerebras, SambaNova,
+/// DeepInfra, Perplexity, ...). `Anthropic` is the Messages API and
+/// `Gemini` is Google's `generateContent` API; both are translated to
+/// and from the same `ChatRequest`/`Completion` shapes, so `extract`,
+/// retries, validation, usage and budgets work identically.
+/// Set it with a preset (`Config.anthropic`, `Config.gemini`, ...) or
+/// directly alongside `base_url`.
+@derive(Copy, std.Eq, std.Show)
+pub enum Provider {
+    OpenAiCompat,
+    Anthropic,
+    Gemini,
+}
+
+/// One extra HTTP header sent with every request (`Config.headers`),
+/// e.g. an organization or routing header a gateway requires.
+/// Applied after the provider's own auth headers, so a header here
+/// with the same name replaces the provider's.
+@derive(std.Eq, std.Show)
+pub struct Header {
+    pub name: str = "",
+    pub value: str = "",
+}
+
 /// Token counts reported by the endpoint, summed across every attempt
 /// (including validation retries) in `Outcome.usage`.
 @derive(Copy, std.Eq, std.Show, std.Json)
@@ -84,10 +110,19 @@ pub enum HookEvent {
 
 /// Endpoint and retry settings for `extract`.
 pub struct Config {
-    /// OpenAI-compatible base URL, without `/chat/completions`.
+    /// Endpoint base URL. For `OpenAiCompat`, without
+    /// `/chat/completions` (appended for you). For `Anthropic`,
+    /// without `/v1/messages`; for `Gemini`, without
+    /// `/v1beta/models/<model>:generateContent`.
     pub base_url: str = "https://api.openai.com/v1",
-    /// Bearer token. Empty sends no `Authorization` header.
+    /// API key. Sent as `Authorization: Bearer` (OpenAiCompat),
+    /// `x-api-key` (Anthropic) or `x-goog-api-key` (Gemini).
+    /// Empty sends no auth header.
     pub api_key: str = "",
+    /// Wire protocol; see `Provider`. Presets set this for you.
+    pub provider: Provider = .OpenAiCompat,
+    /// Extra headers sent with every request, after provider auth.
+    pub headers: Vec<Header> = [],
     pub model: str,
     /// Retries after the first attempt when validation fails.
     pub max_retries: u64 = 3,
@@ -139,10 +174,74 @@ pub fn Config.deepseek(model: str, api_key: str) -> Config {
     Config { base_url: "https://api.deepseek.com/v1", model: model.clone(), api_key: api_key.clone() }
 }
 
+/// Mistral's OpenAI-compatible endpoint (preview at time of writing).
+pub fn Config.mistral(model: str, api_key: str) -> Config {
+    Config { base_url: "https://api.mistral.ai/openai/v1", model: model.clone(), api_key: api_key.clone() }
+}
+
+pub fn Config.xai(model: str, api_key: str) -> Config {
+    Config { base_url: "https://api.x.ai/v1", model: model.clone(), api_key: api_key.clone() }
+}
+
+pub fn Config.fireworks(model: str, api_key: str) -> Config {
+    Config { base_url: "https://api.fireworks.ai/inference/v1", model: model.clone(), api_key: api_key.clone() }
+}
+
+pub fn Config.cerebras(model: str, api_key: str) -> Config {
+    Config { base_url: "https://api.cerebras.ai/v1", model: model.clone(), api_key: api_key.clone() }
+}
+
+pub fn Config.sambanova(model: str, api_key: str) -> Config {
+    Config { base_url: "https://api.sambanova.ai/v1", model: model.clone(), api_key: api_key.clone() }
+}
+
+pub fn Config.deepinfra(model: str, api_key: str) -> Config {
+    Config { base_url: "https://api.deepinfra.com/v1/openai", model: model.clone(), api_key: api_key.clone() }
+}
+
+/// Perplexity's base URL has no `/v1` suffix; `/chat/completions`
+/// is appended directly.
+pub fn Config.perplexity(model: str, api_key: str) -> Config {
+    Config { base_url: "https://api.perplexity.ai", model: model.clone(), api_key: api_key.clone() }
+}
+
+/// Anthropic Messages API. `.JsonSchema`/`.Tools` mode sends a forced
+/// strict tool call; `.JsonObject`/`.MdJson` asks for JSON text.
+/// `max_tokens` defaults to 4096 when unset (the API requires it).
+/// The `anthropic-version` header is pinned to `2023-06-01`.
+pub fn Config.anthropic(model: str, api_key: str) -> Config {
+    Config {
+        base_url: "https://api.anthropic.com",
+        model: model.clone(),
+        api_key: api_key.clone(),
+        provider: .Anthropic,
+    }
+}
+
+/// Google Gemini `generateContent` API. `model` is the model id as
+/// it appears in the URL path (`models/` prefix optional). Every
+/// mode except `.MdJson`
+/// sends `responseJsonSchema` (converted to Gemini's supported
+/// keyword subset; local validation still enforces the full schema).
+pub fn Config.gemini(model: str, api_key: str) -> Config {
+    Config {
+        base_url: "https://generativelanguage.googleapis.com",
+        model: model.clone(),
+        api_key: api_key.clone(),
+        provider: .Gemini,
+    }
+}
+
 @derive(std.Eq, std.Show, std.Json)
 pub struct Message {
     pub role: str,
     pub content: str,
+    /// Image URLs or `data:<media-type>;base64,<data>` URIs attached
+    /// to this message (multimodal extraction). Encoded per provider:
+    /// OpenAI `image_url` parts, Anthropic image blocks, Gemini
+    /// `inlineData`/`fileData` parts. Empty = plain text message,
+    /// encoded exactly as before.
+    pub images: Vec<str> = [],
 }
 
 /// One chat completion request, as handed to a `Model` layer.
@@ -154,6 +253,11 @@ pub struct ChatRequest {
     pub mode: Mode,
     pub temperature: Option<f64> = .None,
     pub max_tokens: Option<u64> = .None,
+    /// Copied from `Config.provider` by `extract`, so custom layers
+    /// and the cache can tell providers apart. The HTTP transport
+    /// itself follows the provider of the `Config` it was provided
+    /// with — pass the same config to the layer and to `extract`.
+    pub provider: Provider = .OpenAiCompat,
 }
 
 /// Why an extraction failed.
@@ -172,8 +276,11 @@ pub enum Error {
     Schema { issues: Vec<Issue> },
     /// Cumulative reported tokens exceeded `Config.token_budget`.
     Budget { usage: Usage, budget: u64, attempts: u64 },
-    /// The endpoint cut the reply off (`finish_reason: "length"`),
-    /// so it cannot be complete JSON. Raise `max_tokens` and retry.
+    /// The endpoint cut the reply off (truncation: OpenAI
+    /// `finish_reason: "length"`, Anthropic `stop_reason:
+    /// "max_tokens"`, Gemini `finishReason: "MAX_TOKENS"` — all
+    /// normalized to `"length"` in `Completion.finish_reason`), so it
+    /// cannot be complete JSON. Raise `max_tokens` and retry.
     Incomplete { finish_reason: str, usage: Usage, attempts: u64 },
 }
 
@@ -287,6 +394,7 @@ pub fn extract_messages(schema: Schema, name: str, messages: Vec<Message>, confi
             mode: config.mode,
             temperature: config.temperature,
             max_tokens: config.max_tokens,
+            provider: config.provider,
         }
         let completion = call_model(req, config, attempt)?
         usage = usage.add(completion.usage)
@@ -295,7 +403,9 @@ pub fn extract_messages(schema: Schema, name: str, messages: Vec<Message>, confi
                 fail Error.Budget { usage: usage, budget: budget, attempts: attempt }
             }
         }
-        if completion.finish_reason == "length" {
+        if completion.finish_reason == "length"
+            || completion.finish_reason == "max_tokens"
+            || completion.finish_reason == "MAX_TOKENS" {
             fail Error.Incomplete { finish_reason: completion.finish_reason.clone(), usage: usage, attempts: attempt }
         }
         let text = strip_fences(completion.text)
@@ -376,6 +486,33 @@ pub fn extract_list_typed<T: std.Json>(item_schema: Schema, name: str, prompt: s
             .Ok(value) => out.push(value),
             .Err(_) => fail Error.BadResponse { message: "validated JSON item did not decode into the target type" },
         }
+    }
+    out
+}
+
+/// Like `extract`, with one image attached to the prompt: an
+/// `https://` URL or a `data:<media-type>;base64,<data>` URI.
+/// Works with every provider (see `Message.images`); the model must
+/// be a vision-capable one. For several images, build the message
+/// yourself and use `extract_messages`.
+pub fn extract_image(schema: Schema, name: str, prompt: str, image: str, config: Config) -> Outcome needs { Model } fails { Error } {
+    extract_messages(
+        schema,
+        name,
+        [Message { role: "user", content: prompt.clone(), images: [image.clone()] }],
+        config,
+    )?
+}
+
+/// Extract the same schema from many prompts, sequentially, one
+/// `Result` per prompt in input order. A failure (validation,
+/// transport, ...) is that item's `.Err` and does not stop the rest.
+/// Sequential on purpose: ordering, rate limits and token budgets
+/// stay predictable. (A parallel variant is tracked as an issue.)
+pub fn extract_many(schema: Schema, name: str, prompts: Vec<str>, config: Config) -> Vec<Result<Outcome, Error>> needs { Model } {
+    let out: Vec<Result<Outcome, Error>> = []
+    for i in 0..prompts.len() {
+        out.push(try extract(schema, name, prompts[i], config))
     }
     out
 }
@@ -469,33 +606,101 @@ fn balanced_span(text: str, start: u64) -> Option<str> {
     .None
 }
 
-/// Real transport: POST `{base_url}/chat/completions` over `pkg/http`.
+/// Real transport: POST to the configured provider's endpoint over
+/// `pkg/http`, translating request/response per `config.provider`.
 /// Provide `http.Client.Host` in `main`, or `http.Client.Stub` in tests.
+/// Pass the same `Config` here and to `extract`.
+pub layer Model.Http(move config: Config): Model needs { http.Client } {
+    fn complete(req: ChatRequest) -> Completion fails { Error } {
+        http_complete(config, req)?
+    }
+}
+
+/// Legacy name for `Model.Http`, kept working: it dispatches on
+/// `config.provider` exactly like `Model.Http`, so an Anthropic or
+/// Gemini config provided through `Model.OpenAi` still talks to the
+/// right endpoint. Prefer `Model.Http` in new code.
 pub layer Model.OpenAi(move config: Config): Model needs { http.Client } {
     fn complete(req: ChatRequest) -> Completion fails { Error } {
-        let body = build_request_body(req)
-        let url = "${trim_slash(config.base_url)}/chat/completions"
-        let http_req = http.ClientRequest.post(url).with_json_body(body)
-        if config.api_key.len() > 0 {
-            let authed = try http_req.with_bearer(config.api_key)
-            match authed {
-                .Ok(with_auth) => http_req = with_auth,
-                .Err(_) => fail Error.Transport { message: "api_key is not a valid Authorization header value" },
+        http_complete(config, req)?
+    }
+}
+
+fn http_complete(config: Config, req: ChatRequest) -> Completion needs { http.Client } fails { Error } {
+    let base = trim_slash(config.base_url)
+    let url = match config.provider {
+        .OpenAiCompat => "$base/chat/completions",
+        .Anthropic => "$base/v1/messages",
+        .Gemini => "$base/v1beta/models/${gemini_model_name(req.model)}:generateContent",
+    }
+    let body = match config.provider {
+        .OpenAiCompat => build_request_body(req),
+        .Anthropic => build_anthropic_body(req),
+        .Gemini => build_gemini_body(req),
+    }
+    let http_req = http.ClientRequest.post(url).with_json_body(body)
+    // Provider auth first; Config.headers afterwards so callers can
+    // override any of it. Empty api_key sends no auth header.
+    match config.provider {
+        .OpenAiCompat => {
+            if config.api_key.len() > 0 {
+                http_req = with_header_or_transport(move http_req, "Authorization", "Bearer ${config.api_key}")?
             }
         }
-        let sent = try http.Client.execute(http_req)
-        let resp = match sent {
-            .Ok(response) => response,
-            .Err(err) => fail Error.Transport { message: "HTTP request failed: $err" },
+        .Anthropic => {
+            if config.api_key.len() > 0 {
+                http_req = with_header_or_transport(move http_req, "x-api-key", config.api_key)?
+            }
+            // Pinned: newer versions change parameter support (e.g.
+            // temperature); 2023-06-01 is the documented stable one.
+            http_req = with_header_or_transport(move http_req, "anthropic-version", "2023-06-01")?
         }
-        let resp_text = match try resp.text() {
-            .Ok(text) => text,
-            .Err(_) => "",
+        .Gemini => {
+            if config.api_key.len() > 0 {
+                http_req = with_header_or_transport(move http_req, "x-goog-api-key", config.api_key)?
+            }
         }
-        if resp.status < 200 || resp.status > 299 {
-            fail Error.Http { status: resp.status, body: resp_text.clone() }
-        }
-        parse_completion(resp_text)?
+    }
+    for i in 0..config.headers.len() {
+        http_req = with_header_or_transport(move http_req, config.headers[i].name, config.headers[i].value)?
+    }
+    let sent = try http.Client.execute(http_req)
+    let resp = match sent {
+        .Ok(response) => response,
+        .Err(err) => fail Error.Transport { message: "HTTP request failed: $err" },
+    }
+    let resp_text = match try resp.text() {
+        .Ok(text) => text,
+        .Err(_) => "",
+    }
+    if resp.status < 200 || resp.status > 299 {
+        // The provider's error body is preserved verbatim.
+        fail Error.Http { status: resp.status, body: resp_text.clone() }
+    }
+    match config.provider {
+        .OpenAiCompat => parse_completion(resp_text)?,
+        .Anthropic => parse_anthropic_completion_wrapped(resp_text, anthropic_wraps_schema(req.schema_json))?,
+        .Gemini => parse_gemini_completion(resp_text)?,
+    }
+}
+
+fn with_header_or_transport(move req: http.ClientRequest, name: str, value: str) -> http.ClientRequest fails { Error } {
+    let applied = try req.with_header(name, value)
+    match applied {
+        .Ok(with_header) => with_header,
+        .Err(_) => fail Error.Transport {
+            message: "header \"${truncate(name)}\" is not a valid HTTP header (check Config.headers / api_key)",
+        },
+    }
+}
+
+/// `models/gemini-...` and `gemini-...` both name the same model in
+/// the URL path; accept either spelling in `Config.model`.
+fn gemini_model_name(model: str) -> str {
+    if model.starts_with("models/") {
+        model[7..model.len()].clone()
+    } else {
+        model.clone()
     }
 }
 
@@ -513,7 +718,7 @@ pub fn build_request_body(req: ChatRequest) -> str {
     if req.max_tokens is .Some(max_tokens) {
         extra.push(",\"max_tokens\":$max_tokens")
     }
-    let head = "{\"model\":${std.json.encode(req.model)},\"messages\":${std.json.encode(req.messages)}"
+    let head = "{\"model\":${std.json.encode(req.model)},\"messages\":${openai_messages_json(req.messages)}"
     match req.mode {
         .JsonSchema => "$head,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":${std.json.encode(req.schema_name)},\"strict\":true,\"schema\":${req.schema_json}}}$extra}",
         .JsonObject => "$head,\"response_format\":{\"type\":\"json_object\"}$extra}",

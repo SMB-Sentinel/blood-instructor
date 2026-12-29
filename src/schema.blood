@@ -67,6 +67,12 @@ pub enum Kind {
     Array { items: Box<Schema> },
     Object { fields: Vec<Field> },
     Optional { inner: Box<Schema> },
+    /// Any one of the branch schemas (`anyOf`).
+    Union { branches: Vec<Schema> },
+    /// An object whose keys are data and whose values all fit one
+    /// schema, e.g. `{"math": 90, "english": 85}` for
+    /// `Schema.map(Schema.integer())`.
+    Map { values: Box<Schema> },
 }
 
 /// One named member of an object schema.
@@ -111,6 +117,29 @@ pub fn Schema.object(fields: Vec<Field>) -> Schema {
 /// The value may also be JSON `null`.
 pub fn Schema.optional(inner: Schema) -> Schema {
     bare(.Optional { inner: Box.new(inner.clone()) })
+}
+
+/// The value must fit at least one branch schema (`anyOf`), e.g. a
+/// reply that is either a success object or an error object. Branches
+/// are tried in order; defaults are applied from the first branch the
+/// value fits (branch choice during default-filling uses an empty
+/// `Context`, so context-dependent `check_value` rules should sit on
+/// the union itself, not only inside a branch). An empty union is a schema error. Put constraints
+/// (`.range`, `.pattern`, ...) on the branches, not on the union.
+pub fn Schema.union(branches: Vec<Schema>) -> Schema {
+    bare(.Union { branches: branches.clone() })
+}
+
+/// An object with arbitrary string keys whose values all fit `values`,
+/// e.g. scores by subject: `Schema.map(Schema.integer())` accepts
+/// `{"math": 90}`. `.length(min, max)` bounds the entry count.
+/// Note: this emits `additionalProperties: <schema>`, which OpenAI
+/// strict structured-output mode (and Anthropic strict tools) reject —
+/// with those providers use `.Tools` / `.JsonObject` / `.MdJson` mode
+/// for map schemas, or nest the map where strictness is not enforced.
+/// Validation is always enforced locally either way.
+pub fn Schema.map(values: Schema) -> Schema {
+    bare(.Map { values: Box.new(values.clone()) })
 }
 
 pub fn Schema.describe(move s: Schema, text: str) -> Schema {
@@ -542,6 +571,35 @@ fn schema_json(s: Schema) -> str {
             let (o, f) = add(out, first, "\"anyOf\":[${schema_json(inner.get())},{\"type\":\"null\"}]")
             out = o
             first = f
+        }
+        .Union { branches } => {
+            let list = "["
+            for i in 0..branches.len() {
+                if i > 0 { list.push(",") }
+                list.push(schema_json(branches[i]))
+            }
+            list.push("]")
+            let (o, f) = add(out, first, "\"anyOf\":$list")
+            out = o
+            first = f
+        }
+        .Map { values } => {
+            let (o, f) = add(out, first, "\"type\":\"object\"")
+            out = o
+            first = f
+            let (o2, f2) = add(out, first, "\"additionalProperties\":${schema_json(values.get())}")
+            out = o2
+            first = f2
+            if s.min_len is .Some(n) {
+                let (o3, f3) = add(out, first, "\"minProperties\":$n")
+                out = o3
+                first = f3
+            }
+            if s.max_len is .Some(n) {
+                let (o3, f3) = add(out, first, "\"maxProperties\":$n")
+                out = o3
+                first = f3
+            }
         }
     }
     if s.description.len() > 0 {

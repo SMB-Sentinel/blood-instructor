@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>blood-instructor — structured extraction for LLM agents in Blood</title>
-<meta name="description" content="Define a schema, call an OpenAI-compatible model, validate the JSON, and re-ask with the exact validation errors until it fits. v0.3.1, Blood 0.0.26.">
+<meta name="description" content="Define a schema, call an OpenAI-compatible, Anthropic or Gemini model, validate the JSON, and re-ask with the exact validation errors until it fits. v0.4.0, Blood 0.0.26.">
 <style>
 :root{--bg:#0c0e12;--bg2:#12151c;--surface:#171b24;--surface2:#1d222e;--text:#e8eaf0;--muted:#a7adbb;--border:#2a3040;--accent:#ff4d5e;--accent2:#ffb3ba;--code-bg:#0a0c10;--kw:#ff7b8a;--str:#a8d8a8;--num:#f2c078;--com:#7d8595;--fn:#8ec7ff;--shadow:0 18px 50px rgba(0,0,0,.45)}
 html[data-theme="light"]{--bg:#f7f7f5;--bg2:#ffffff;--surface:#ffffff;--surface2:#f0efe9;--text:#1b1e26;--muted:#565d6d;--border:#ddd9cf;--accent:#c81e2b;--accent2:#8f1220;--code-bg:#171a21;--shadow:0 18px 50px rgba(60,50,30,.14)}
@@ -62,7 +62,7 @@ footer{border-top:1px solid var(--border);padding-top:22px;color:var(--muted);fo
 <div class="layout">
   <aside class="sidebar">
     <div class="brand"><span class="drop">&#129656;</span> blood-instructor</div>
-    <div class="brand-sub">Structured extraction for LLM agents in Blood · v0.3.1</div>
+    <div class="brand-sub">Structured extraction for LLM agents in Blood · v0.4.0</div>
     
 <nav class="nav">
   <div class="nav-head">Start</div>
@@ -97,9 +97,9 @@ footer{border-top:1px solid var(--border);padding-top:22px;color:var(--muted);fo
   model exactly what was wrong, until it fits or retries run out. Your code only ever
   receives data that matches your shape.</p>
   <div class="badges">
-    <span class="badge">Version <strong>v0.3.1</strong></span>
+    <span class="badge">Version <strong>v0.4.0</strong></span>
     <span class="badge">Blood <strong>0.0.26</strong> (pinned)</span>
-    <span class="badge"><strong>47</strong> offline tests</span>
+    <span class="badge"><strong>80</strong> offline tests</span>
     <span class="badge">Registry <strong>zul-qarnain/instructor</strong></span>
     <span class="badge">License <strong>MIT</strong></span>
   </div>
@@ -119,10 +119,10 @@ footer{border-top:1px solid var(--border);padding-top:22px;color:var(--muted);fo
   an original implementation for Blood, no code copied.</div>
   <h3>Install</h3>
   <p>Listed on the <a href="https://blood.supply/registry/#/zul-qarnain/instructor">blood.supply registry</a>
-  as <code>zul-qarnain/instructor</code> v0.3.1. The registry's pinned install command:</p>
+  as <code>zul-qarnain/instructor</code> v0.4.0. The registry's pinned install command:</p>
   <pre><code class="lang-sh">blood pkg add github:Zul-Qarnain/blood-instructor@9e61a68c97e3c6591b90a434102adae0f4472cba --name instructor</code></pre>
   <p>Or install by tag directly from Git:</p>
-  <pre><code class="lang-sh">blood pkg add github:Zul-Qarnain/blood-instructor@v0.3.1 --name instructor</code></pre>
+  <pre><code class="lang-sh">blood pkg add github:Zul-Qarnain/blood-instructor@v0.4.0 --name instructor</code></pre>
   <p class="muted"><code>blood pkg add</code> prints the capability lines this package needs
   (it depends on the official <code>http</code> and <code>regex</code> packages); paste them
   into your <code>package.blood</code>, then run <code>blood pkg lock</code>.</p>
@@ -158,7 +158,7 @@ pub fn main() fails { instructor.Error, std.sys.IoError } {
         max_retries: 3,
         temperature: .Some(0.0),
     }
-    provide { http.Client.Host, instructor.Model.OpenAi(config) } {
+    provide { http.Client.Host, instructor.Model.Http(config.clone()) } {
         let order = instructor.extract_typed&lt;Order&gt;(
             schema,
             "order",
@@ -174,8 +174,8 @@ pub fn main() fails { instructor.Error, std.sys.IoError } {
   <code>max_retries</code> retries it fails with <code>instructor.Error.Validation</code>,
   carrying all issues, the attempt count, and the last raw reply.</p>
   <p>No API key handy? Every <a href="#examples">example</a> runs offline against the fake
-  model, and the test suite (47 tests) never touches the network:</p>
-  <pre><code class="lang-sh">blood test    # 47 tests, fake model only, no network\nblood check\nblood lint</code></pre>
+  model, and the test suite (80 tests) never touches the network:</p>
+  <pre><code class="lang-sh">blood test    # 80 tests, fake model + HTTP stub only, no network\nblood check\nblood lint</code></pre>
 </section>
 
 <section id="guide">
@@ -209,6 +209,15 @@ pub fn main() fails { instructor.Error, std.sys.IoError } {
   <code>Schema.uuid()</code>, <code>Schema.slug()</code> and <code>Schema.semver()</code>.
   Email and URL presets are shape checks only; they do not prove a mailbox or host exists,
   and credential-carrying URLs are rejected.</p>
+  <p>Two composite shapes: <code>Schema.union([branch, ...])</code> accepts a value
+  fitting any one branch (success object or error object; defaults come from the first
+  fitting branch, and a failure issue lists every branch), and
+  <code>Schema.map(value_schema)</code> accepts an object with arbitrary string keys
+  whose values all fit one schema (scores by subject; <code>.length</code> bounds the
+  entry count). Map emits <code>additionalProperties: &lt;schema&gt;</code>, which
+  OpenAI strict mode and Anthropic strict tools reject — use <code>.Tools</code> /
+  <code>.JsonObject</code> / <code>.MdJson</code> mode for map schemas there; local
+  validation enforces the map either way.</p>
   <p>For rules the built-ins cannot express, attach a plain function (stored functions
   cannot capture): <code>.check_str(fn)</code> receives the string and returns
   <code>.Some(message)</code> to reject it — the message is fed back to the model, so make
@@ -251,25 +260,53 @@ pub fn main() fails { instructor.Error, std.sys.IoError } {
     <tr><td><code>.MdJson</code></td><td>Asks for a markdown <code>```json</code> fence and sends no <code>response_format</code> at all.</td><td>The endpoint rejects both of the above.</td></tr>
   </table>
   <p>Whichever mode you pick, the reply is still validated locally and retried with the
-  exact errors — the mode only changes how the first ask is shaped.</p>
+  exact errors — the mode only changes how the first ask is shaped. Per provider:
+  Anthropic sends a forced strict tool in <code>.JsonSchema</code>/<code>.Tools</code>
+  mode and JSON text otherwise; Gemini sends <code>responseJsonSchema</code> in every
+  mode except <code>.MdJson</code>.</p>
 
   <h3 id="guide-providers">Providers and Config</h3>
-  <p>Any OpenAI-compatible <strong>HTTPS</strong> endpoint works. Presets fill in the base
-  URL for you; adjust <code>mode</code> per provider/model support:</p>
+  <p>Three wire protocols behind one <code>extract</code> call:
+  <code>Config.provider</code> is <code>.OpenAiCompat</code> (default),
+  <code>.Anthropic</code> (Messages API) or <code>.Gemini</code>
+  (<code>generateContent</code>). Any OpenAI-compatible <strong>HTTPS</strong> endpoint
+  works; presets fill in provider and base URL for you; adjust <code>mode</code> per
+  provider/model support. Pass the same config to the transport layer
+  (<code>config.clone()</code> — the layer takes ownership) and to <code>extract</code>:</p>
   <pre><code class="lang-blood">let config = instructor.Config.openai("gpt-4o-mini", key)
-let config = instructor.Config.groq(model, key)
-let config = instructor.Config.openrouter(model, key)
-let config = instructor.Config.together(model, key)
-let config = instructor.Config.deepseek(model, key)</code></pre>
+let config = instructor.Config.groq(model, key)        // also: openrouter, together,
+let config = instructor.Config.mistral(model, key)     // deepseek, xai, fireworks,
+let config = instructor.Config.perplexity(model, key)  // cerebras, sambanova, deepinfra
+let config = instructor.Config.anthropic(model, key)   // native Anthropic Messages API
+let config = instructor.Config.gemini(model, key)      // native Google Gemini API</code></pre>
+  <p>Anthropic: <code>x-api-key</code> auth, <code>anthropic-version</code> pinned to
+  <code>2023-06-01</code>, top-level <code>system</code>, forced strict tool in
+  <code>.JsonSchema</code>/<code>.Tools</code> mode (<code>strict</code> dropped when
+  the schema contains a map; non-object roots wrapped in a <code>{"value": ...}</code>
+  envelope), <code>max_tokens</code> defaults to 4096, cache tokens count as prompt
+  tokens. Some newest models reject a forced <code>tool_choice</code> with HTTP 400 —
+  use <code>.JsonObject</code> mode there. Gemini: <code>x-goog-api-key</code> auth,
+  <code>systemInstruction</code>, assistant turns as role <code>model</code>,
+  <code>responseJsonSchema</code> converted to Gemini's supported keyword subset
+  (unsupported keywords such as <code>pattern</code> are stripped by
+  <code>gemini_schema_json</code>; local validation still enforces them), thought
+  parts skipped. Truncation (Anthropic <code>max_tokens</code>, Gemini
+  <code>MAX_TOKENS</code>, OpenAI <code>length</code>) is
+  <code>Error.Incomplete</code>; refusals and safety blocks are
+  <code>Error.BadResponse</code>; provider error bodies are preserved in
+  <code>Error.Http</code>. No live endpoint has been tested with a real key yet —
+  shapes follow the official docs and are covered by offline tests.</p>
   <table>
     <tr><th>Field</th><th>Default</th><th>Meaning</th></tr>
-    <tr><td><code>base_url</code></td><td><code>https://api.openai.com/v1</code></td><td>OpenAI-compatible base URL, without <code>/chat/completions</code>. HTTPS only — Blood's <code>pkg/http</code> client rejects plain <code>http://</code>, so a local server such as Ollama needs an HTTPS proxy in front of it.</td></tr>
+    <tr><td><code>provider</code></td><td><code>.OpenAiCompat</code></td><td>Wire protocol: <code>.OpenAiCompat</code>, <code>.Anthropic</code> or <code>.Gemini</code>. Presets set it.</td></tr>
+    <tr><td><code>base_url</code></td><td><code>https://api.openai.com/v1</code></td><td>Endpoint base URL, without the appended path (<code>/chat/completions</code>, <code>/v1/messages</code>, or <code>/v1beta/models/&lt;model&gt;:generateContent</code>). HTTPS only — Blood's <code>pkg/http</code> client rejects plain <code>http://</code>, so a local server such as Ollama needs an HTTPS proxy in front of it.</td></tr>
+    <tr><td><code>headers</code></td><td><code>[]</code></td><td>Extra <code>Header { name, value }</code> pairs sent with every request, after provider auth; same name replaces.</td></tr>
     <tr><td><code>api_key</code></td><td><code>""</code></td><td>Bearer key. Empty sends no <code>Authorization</code> header. Read it from your secret store; never commit a key.</td></tr>
     <tr><td><code>model</code></td><td>— (required)</td><td>Model name sent to the endpoint.</td></tr>
     <tr><td><code>max_retries</code></td><td><code>3</code></td><td>Validation retries after the first attempt.</td></tr>
     <tr><td><code>mode</code></td><td><code>.JsonSchema</code></td><td>Enforcement mode, see above.</td></tr>
     <tr><td><code>temperature</code></td><td><code>.None</code></td><td><code>.None</code> sends nothing and lets the endpoint use its default; <code>0.0</code> is a good choice for extraction.</td></tr>
-    <tr><td><code>max_tokens</code></td><td><code>.None</code></td><td>Cap on reply tokens. <code>.None</code> sends nothing.</td></tr>
+    <tr><td><code>max_tokens</code></td><td><code>.None</code></td><td>Cap on reply tokens. <code>.None</code> sends nothing, except Anthropic where the API requires it and 4096 is sent.</td></tr>
     <tr><td><code>system_prompt</code></td><td><code>""</code></td><td>Extra instructions appended to the built-in system message.</td></tr>
     <tr><td><code>context</code></td><td>empty</td><td>Caller facts for <code>check_value</code> rules.</td></tr>
     <tr><td><code>token_budget</code></td><td><code>.None</code></td><td>Fail with <code>Error.Budget</code> once cumulative reported tokens exceed this.</td></tr>
@@ -312,12 +349,14 @@ let config = instructor.Config.deepseek(model, key)</code></pre>
   <h3 id="guide-transport">Transports and custom layers</h3>
   <p>Transports are Blood services, so they swap cleanly:</p>
   <ul>
-    <li><code>instructor.Model.OpenAi(config)</code> — real HTTP via <code>pkg/http</code>; also provide <code>http.Client.Host</code> in <code>main</code>.</li>
+    <li><code>instructor.Model.Http(config)</code> — real HTTP via <code>pkg/http</code>, dispatching on <code>config.provider</code>; also provide <code>http.Client.Host</code> in <code>main</code>. <code>Model.OpenAi(config)</code> is the legacy name and behaves identically.</li>
+    <li><code>instructor.Model.Cached(capacity)</code> — in-memory LRU cache decorator; provide it to the right of the real transport (<code>provide { http.Client.Host, Model.Http(config.clone()), Model.Cached(128) }</code>) and identical requests are answered from memory. <code>instructor.CacheCtrl.stats()</code> reports hits/misses/size; <code>clear()</code> empties it. Only successful replies are cached; capacity 0 disables storing.</li>
     <li><code>instructor.Model.Fake(["{...}", "{...}"])</code> — scripted replies for tests and examples, no network, no API key. <code>Model.FakeFull([Completion { ... }])</code> scripts usage and finish reasons too, and <code>instructor.FakeCtrl</code> reports the <code>calls()</code>, <code>prompts()</code> and <code>requests()</code> it saw.</li>
     <li>Your own layer — implement the <code>Model</code> service
     (<code>complete(req) -&gt; Completion</code>) and reuse
-    <code>build_request_body(req)</code>, <code>parse_completion(body)</code> and
-    <code>parse_reply_content(body)</code>. Custom layers return
+    <code>build_request_body(req)</code>, <code>parse_completion(body)</code>,
+    <code>build_anthropic_body</code> / <code>parse_anthropic_completion</code> and
+    <code>build_gemini_body</code> / <code>parse_gemini_completion</code>. Custom layers return
     <code>instructor.Completion</code>; <code>Completion.text_only(text)</code> is the
     shortcut when a transport has no usage metadata. See the
     <a href="#example-custom-transport">custom transport example</a>.</li>
@@ -326,7 +365,13 @@ let config = instructor.Config.deepseek(model, key)</code></pre>
   <code>extract_list_typed&lt;T&gt;</code> ask for an object wrapping the list (strict
   structured outputs require an object root) and hand you the items, defaults applied.
   <code>extract_messages(schema, name, messages, config)</code> takes a full message list
-  instead of one user prompt; a system message describing the schema is prepended for you.</p>
+  instead of one user prompt; a system message describing the schema is prepended for you.
+  <code>extract_many(schema, name, prompts, config)</code> runs one schema over many
+  prompts sequentially and returns a per-item <code>Result</code> for each.
+  For multimodal extraction, attach image URLs or <code>data:</code> URIs via
+  <code>Message.images</code> or use <code>extract_image(schema, name, prompt, image,
+  config)</code>; images are encoded per provider (OpenAI <code>image_url</code> parts,
+  Anthropic image blocks, Gemini <code>inlineData</code>/<code>fileData</code> parts).</p>
 
   <h3 id="guide-errors">Errors</h3>
   <p>Every failure is one typed enum, <code>instructor.Error</code>:</p>
@@ -334,30 +379,31 @@ let config = instructor.Config.deepseek(model, key)</code></pre>
     <tr><th>Variant</th><th>Meaning</th></tr>
     <tr><td><code>Transport { message }</code></td><td>The transport itself failed (network, TLS, bad header, ...).</td></tr>
     <tr><td><code>Http { status, body }</code></td><td>The endpoint answered with a non-2xx status.</td></tr>
-    <tr><td><code>BadResponse { message }</code></td><td>The endpoint answered 2xx but not in chat-completions shape (including refusals, and validated JSON that does not decode into your target type).</td></tr>
+    <tr><td><code>BadResponse { message }</code></td><td>The endpoint answered 2xx but not in the provider's response shape (including refusals and safety blocks, and validated JSON that does not decode into your target type).</td></tr>
     <tr><td><code>Validation { issues, attempts, last_text }</code></td><td>The model never produced a value that fits the schema; carries all issues and the last raw reply.</td></tr>
     <tr><td><code>Schema { issues }</code></td><td>The schema itself is broken. Raised before any model call, so no tokens are spent.</td></tr>
     <tr><td><code>Budget { usage, budget, attempts }</code></td><td>Cumulative reported tokens exceeded <code>Config.token_budget</code>.</td></tr>
-    <tr><td><code>Incomplete { finish_reason, usage, attempts }</code></td><td>The reply was cut off (<code>finish_reason: "length"</code>), so it cannot be complete JSON.</td></tr>
+    <tr><td><code>Incomplete { finish_reason, usage, attempts }</code></td><td>The reply was cut off (truncation, normalized to <code>finish_reason: "length"</code>), so it cannot be complete JSON.</td></tr>
   </table>
 </section>
 
 <section id="api">
   <h2>API reference</h2>
   <p class="muted">Everything below is the public surface of the <code>instructor</code>
-  namespace in v0.3.1, taken from <code>src/schema.blood</code>,
-  <code>src/validate.blood</code> and <code>src/client.blood</code>.</p>
+  namespace in v0.4.0, taken from <code>src/schema.blood</code>,
+  <code>src/validate.blood</code>, <code>src/client.blood</code>,
+  <code>src/providers.blood</code> and <code>src/cache.blood</code>.</p>
   <h3>Schemas</h3>
-  <table><tr><th>Signature</th><th>What it does</th></tr><tr><td><code>Schema.string() / integer() / number() / boolean()</code></td><td>Scalar schema constructors.</td></tr><tr><td><code>Schema.enumeration(values: Vec&lt;str&gt;)</code></td><td>One of the given strings.</td></tr><tr><td><code>Schema.array(items: Schema)</code></td><td>Array of item-schema values; .length bounds the item count.</td></tr><tr><td><code>Schema.object(fields: Vec&lt;Field&gt;)</code></td><td>Object with named fields.</td></tr><tr><td><code>Schema.optional(inner: Schema)</code></td><td>The value may also be JSON null.</td></tr><tr><td><code>Schema.email() / url() / date() / uuid() / slug() / semver()</code></td><td>String presets. date() checks the real calendar.</td></tr><tr><td><code>Field.req(name, schema) / Field.opt(name, schema)</code></td><td>Required / optional object field.</td></tr><tr><td><code>Schema.describe(s, text)</code></td><td>Description sent to the model.</td></tr><tr><td><code>Schema.range(s, min, max)</code></td><td>Inclusive numeric bounds (integer/number).</td></tr><tr><td><code>Schema.pattern(s, regex)</code></td><td>String must match the regex.</td></tr><tr><td><code>Schema.length(s, min, max)</code></td><td>String characters / array items.</td></tr><tr><td><code>Schema.check_str(s, fn(str) -&gt; Option&lt;str&gt;)</code></td><td>Custom string rule; .Some(message) rejects.</td></tr><tr><td><code>Schema.check_value(s, fn(Value, Context) -&gt; Option&lt;str&gt;)</code></td><td>Whole-value / cross-field rule with caller Context.</td></tr><tr><td><code>Schema.default_str / default_int / default_bool / default_json</code></td><td>Default filled in when the field is missing.</td></tr><tr><td><code>Schema.to_json_schema(s) -&gt; str</code></td><td>The JSON Schema text sent to the model.</td></tr><tr><td><code>Context.empty() / Context.with(c, name, value) / Context.get(c, name)</code></td><td>Caller facts for check_value rules.</td></tr></table>
+  <table><tr><th>Signature</th><th>What it does</th></tr><tr><td><code>Schema.string() / integer() / number() / boolean()</code></td><td>Scalar schema constructors.</td></tr><tr><td><code>Schema.enumeration(values: Vec&lt;str&gt;)</code></td><td>One of the given strings.</td></tr><tr><td><code>Schema.array(items: Schema)</code></td><td>Array of item-schema values; .length bounds the item count.</td></tr><tr><td><code>Schema.object(fields: Vec&lt;Field&gt;)</code></td><td>Object with named fields.</td></tr><tr><td><code>Schema.optional(inner: Schema)</code></td><td>The value may also be JSON null.</td></tr><tr><td><code>Schema.union(branches: Vec&lt;Schema&gt;)</code></td><td>Any one branch fits (anyOf); defaults from the first fitting branch.</td></tr><tr><td><code>Schema.map(values: Schema)</code></td><td>Object with arbitrary string keys; .length bounds entry count. Not strict-mode compatible.</td></tr><tr><td><code>Schema.email() / url() / date() / uuid() / slug() / semver()</code></td><td>String presets. date() checks the real calendar.</td></tr><tr><td><code>Field.req(name, schema) / Field.opt(name, schema)</code></td><td>Required / optional object field.</td></tr><tr><td><code>Schema.describe(s, text)</code></td><td>Description sent to the model.</td></tr><tr><td><code>Schema.range(s, min, max)</code></td><td>Inclusive numeric bounds (integer/number).</td></tr><tr><td><code>Schema.pattern(s, regex)</code></td><td>String must match the regex.</td></tr><tr><td><code>Schema.length(s, min, max)</code></td><td>String characters / array items / map entries.</td></tr><tr><td><code>Schema.check_str(s, fn(str) -&gt; Option&lt;str&gt;)</code></td><td>Custom string rule; .Some(message) rejects.</td></tr><tr><td><code>Schema.check_value(s, fn(Value, Context) -&gt; Option&lt;str&gt;)</code></td><td>Whole-value / cross-field rule with caller Context.</td></tr><tr><td><code>Schema.default_str / default_int / default_bool / default_json</code></td><td>Default filled in when the field is missing.</td></tr><tr><td><code>Schema.to_json_schema(s) -&gt; str</code></td><td>The JSON Schema text sent to the model.</td></tr><tr><td><code>Context.empty() / Context.with(c, name, value) / Context.get(c, name)</code></td><td>Caller facts for check_value rules.</td></tr></table>
   <h3>Extraction and validation</h3>
-  <table><tr><th>Signature</th><th>What it does</th></tr><tr><td><code>extract(schema, name, prompt, config) -&gt; Outcome</code></td><td>Validated value, JSON text (defaults filled), attempts, cumulative usage, finish_reason. Needs { Model }, fails { Error }.</td></tr><tr><td><code>extract_messages(schema, name, messages, config) -&gt; Outcome</code></td><td>Full message list; schema system message prepended.</td></tr><tr><td><code>extract_typed&lt;T: std.Json&gt;(schema, name, prompt, config) -&gt; T</code></td><td>Decode into your @derive(std.Json) struct.</td></tr><tr><td><code>extract_list(item_schema, name, prompt, config) -&gt; Vec&lt;Value&gt;</code></td><td>A list of schema-fitting items, defaults applied.</td></tr><tr><td><code>extract_list_typed&lt;T: std.Json&gt;(...) -&gt; Vec&lt;T&gt;</code></td><td>List extraction decoded into your struct type.</td></tr><tr><td><code>validate(schema, value) / validate_with_context(schema, value, context) -&gt; Vec&lt;Issue&gt;</code></td><td>Every problem with a value; empty means it fits. Schema mistakes included.</td></tr><tr><td><code>validate_text(schema, text) / validate_text_with_context(...)</code></td><td>Parse JSON text and validate; unparseable text is one issue.</td></tr><tr><td><code>schema_errors(schema) -&gt; Vec&lt;Issue&gt;</code></td><td>Problems with the schema itself, checked before any model call.</td></tr><tr><td><code>apply_defaults(schema, value) -&gt; Value</code></td><td>Fill schema defaults into a value.</td></tr><tr><td><code>issues_text(issues) -&gt; str</code></td><td>Issues as plain lines, ready to send back to the model.</td></tr><tr><td><code>strip_fences(text) -&gt; str</code></td><td>Extract the JSON value from a reply: fences and surrounding prose removed, valid JSON returned untouched.</td></tr><tr><td><code>build_request_body(req: ChatRequest) -&gt; str</code></td><td>Chat-completions request body, for custom Model layers.</td></tr><tr><td><code>parse_completion(body) -&gt; Completion</code></td><td>Parse a chat-completions response: text, usage, finish reason, tool calls.</td></tr><tr><td><code>parse_reply_content(body) -&gt; str</code></td><td>Just the reply text from a response body.</td></tr><tr><td><code>backoff_delay_ms(policy, retry) -&gt; u64</code></td><td>Delay before transport retry number retry (1-based).</td></tr><tr><td><code>Usage.add(a, b) -&gt; Usage</code></td><td>Sum two token-usage records.</td></tr><tr><td><code>Completion.text_only(text) -&gt; Completion</code></td><td>Completion with no usage/finish metadata.</td></tr><tr><td><code>Config.openai / groq / openrouter / together / deepseek (model, api_key) -&gt; Config</code></td><td>Provider presets with the base URL filled in.</td></tr></table>
+  <table><tr><th>Signature</th><th>What it does</th></tr><tr><td><code>extract(schema, name, prompt, config) -&gt; Outcome</code></td><td>Validated value, JSON text (defaults filled), attempts, cumulative usage, finish_reason. Needs { Model }, fails { Error }.</td></tr><tr><td><code>extract_messages(schema, name, messages, config) -&gt; Outcome</code></td><td>Full message list; schema system message prepended.</td></tr><tr><td><code>extract_typed&lt;T: std.Json&gt;(schema, name, prompt, config) -&gt; T</code></td><td>Decode into your @derive(std.Json) struct.</td></tr><tr><td><code>extract_list(item_schema, name, prompt, config) -&gt; Vec&lt;Value&gt;</code></td><td>A list of schema-fitting items, defaults applied.</td></tr><tr><td><code>extract_list_typed&lt;T: std.Json&gt;(...) -&gt; Vec&lt;T&gt;</code></td><td>List extraction decoded into your struct type.</td></tr><tr><td><code>extract_many(schema, name, prompts, config) -&gt; Vec&lt;Result&lt;Outcome, Error&gt;&gt;</code></td><td>Sequential batch; per-item results in input order.</td></tr><tr><td><code>extract_image(schema, name, prompt, image, config) -&gt; Outcome</code></td><td>One image (URL or data URI) attached to the prompt.</td></tr><tr><td><code>validate(schema, value) / validate_with_context(schema, value, context) -&gt; Vec&lt;Issue&gt;</code></td><td>Every problem with a value; empty means it fits. Schema mistakes included.</td></tr><tr><td><code>validate_text(schema, text) / validate_text_with_context(...)</code></td><td>Parse JSON text and validate; unparseable text is one issue.</td></tr><tr><td><code>schema_errors(schema) -&gt; Vec&lt;Issue&gt;</code></td><td>Problems with the schema itself, checked before any model call.</td></tr><tr><td><code>apply_defaults(schema, value) -&gt; Value</code></td><td>Fill schema defaults into a value.</td></tr><tr><td><code>issues_text(issues) -&gt; str</code></td><td>Issues as plain lines, ready to send back to the model.</td></tr><tr><td><code>strip_fences(text) -&gt; str</code></td><td>Extract the JSON value from a reply: fences and surrounding prose removed, valid JSON returned untouched.</td></tr><tr><td><code>build_request_body(req: ChatRequest) -&gt; str</code></td><td>Chat-completions request body, for custom Model layers.</td></tr><tr><td><code>parse_completion(body) -&gt; Completion</code></td><td>Parse a chat-completions response: text, usage, finish reason, tool calls.</td></tr><tr><td><code>parse_reply_content(body) -&gt; str</code></td><td>Just the reply text from a response body.</td></tr><tr><td><code>build_anthropic_body(req) / parse_anthropic_completion(body)</code></td><td>Anthropic Messages API request/response translation.</td></tr><tr><td><code>build_gemini_body(req) / parse_gemini_completion(body) / gemini_schema_json(schema_json)</code></td><td>Gemini generateContent translation and schema keyword conversion.</td></tr><tr><td><code>backoff_delay_ms(policy, retry) -&gt; u64</code></td><td>Delay before transport retry number retry (1-based).</td></tr><tr><td><code>Usage.add(a, b) -&gt; Usage</code></td><td>Sum two token-usage records.</td></tr><tr><td><code>Completion.text_only(text) -&gt; Completion</code></td><td>Completion with no usage/finish metadata.</td></tr><tr><td><code>Config.openai / groq / openrouter / together / deepseek / mistral / xai / fireworks / cerebras / sambanova / deepinfra / perplexity / anthropic / gemini (model, api_key) -&gt; Config</code></td><td>Provider presets with provider and base URL filled in.</td></tr></table>
   <h3>Types and services</h3>
-  <table><tr><th>Signature</th><th>What it does</th></tr><tr><td><code>Mode</code></td><td>.JsonSchema, .Tools, .JsonObject, .MdJson — how the schema is enforced.</td></tr><tr><td><code>Config</code></td><td>base_url, api_key, model, max_retries, mode, temperature, max_tokens, system_prompt, context, token_budget, retry, on_event, sleep_ms. Only model is required.</td></tr><tr><td><code>Outcome</code></td><td>value, text (defaults filled), attempts, usage, finish_reason.</td></tr><tr><td><code>Usage</code></td><td>prompt_tokens, completion_tokens, total_tokens.</td></tr><tr><td><code>Completion</code></td><td>text, usage, finish_reason. What a Model layer returns.</td></tr><tr><td><code>RetryPolicy</code></td><td>transport_retries (default 0), base_delay_ms (250), max_delay_ms (8000).</td></tr><tr><td><code>HookEvent</code></td><td>.Attempt, .ValidationFailed, .TransportRetry, .Success.</td></tr><tr><td><code>Message</code></td><td>role, content.</td></tr><tr><td><code>ChatRequest</code></td><td>model, messages, schema_name, schema_json, mode, temperature, max_tokens — as handed to a Model layer.</td></tr><tr><td><code>Error</code></td><td>Transport, Http, BadResponse, Validation, Schema, Budget, Incomplete.</td></tr><tr><td><code>Issue</code></td><td>path (e.g. $.items[2].qty), message.</td></tr><tr><td><code>Schema / Kind / Field</code></td><td>kind, description, min/max, pattern, min_len/max_len, check, check_value, default_json. Kinds: Str, Int, Num, Bool, Enum, Array, Object, Optional.</td></tr><tr><td><code>Context / ContextEntry</code></td><td>entries of name/value strings for check_value rules.</td></tr><tr><td><code>Model (service)</code></td><td>complete(req: ChatRequest) -&gt; Completion fails { Error }. Layers: Model.OpenAi(config), Model.Fake(replies), Model.FakeFull(completions), or your own.</td></tr><tr><td><code>FakeCtrl (service)</code></td><td>calls() -&gt; u64, prompts() -&gt; Vec&lt;str&gt;, requests() -&gt; Vec&lt;ChatRequest&gt; — what the fake model saw.</td></tr></table>
+  <table><tr><th>Signature</th><th>What it does</th></tr><tr><td><code>Provider</code></td><td>.OpenAiCompat, .Anthropic, .Gemini — the wire protocol.</td></tr><tr><td><code>Header</code></td><td>name, value — an extra HTTP header from Config.headers.</td></tr><tr><td><code>Mode</code></td><td>.JsonSchema, .Tools, .JsonObject, .MdJson — how the schema is enforced.</td></tr><tr><td><code>Config</code></td><td>base_url, api_key, provider, headers, model, max_retries, mode, temperature, max_tokens, system_prompt, context, token_budget, retry, on_event, sleep_ms. Only model is required.</td></tr><tr><td><code>Outcome</code></td><td>value, text (defaults filled), attempts, usage, finish_reason.</td></tr><tr><td><code>Usage</code></td><td>prompt_tokens, completion_tokens, total_tokens.</td></tr><tr><td><code>Completion</code></td><td>text, usage, finish_reason. What a Model layer returns.</td></tr><tr><td><code>RetryPolicy</code></td><td>transport_retries (default 0), base_delay_ms (250), max_delay_ms (8000).</td></tr><tr><td><code>HookEvent</code></td><td>.Attempt, .ValidationFailed, .TransportRetry, .Success.</td></tr><tr><td><code>Message</code></td><td>role, content, images (URLs or data URIs, default []).</td></tr><tr><td><code>ChatRequest</code></td><td>model, messages, schema_name, schema_json, mode, temperature, max_tokens, provider — as handed to a Model layer.</td></tr><tr><td><code>Error</code></td><td>Transport, Http, BadResponse, Validation, Schema, Budget, Incomplete.</td></tr><tr><td><code>Issue</code></td><td>path (e.g. $.items[2].qty), message.</td></tr><tr><td><code>Schema / Kind / Field</code></td><td>kind, description, min/max, pattern, min_len/max_len, check, check_value, default_json. Kinds: Str, Int, Num, Bool, Enum, Array, Object, Optional, Union, Map.</td></tr><tr><td><code>Context / ContextEntry</code></td><td>entries of name/value strings for check_value rules.</td></tr><tr><td><code>Model (service)</code></td><td>complete(req: ChatRequest) -&gt; Completion fails { Error }. Layers: Model.Http(config) (Model.OpenAi legacy alias), Model.Cached(capacity), Model.Fake(replies), Model.FakeFull(completions), or your own.</td></tr><tr><td><code>FakeCtrl (service)</code></td><td>calls() -&gt; u64, prompts() -&gt; Vec&lt;str&gt;, requests() -&gt; Vec&lt;ChatRequest&gt; — what the fake model saw.</td></tr><tr><td><code>CacheCtrl (service) / CacheStats</code></td><td>stats() -&gt; CacheStats { hits, misses, size, capacity }, clear().</td></tr></table>
 </section>
 
 <section id="examples">
   <h2>Examples</h2>
-  <p>All four examples run offline against the fake model — no network, no API key. All
+  <p>All examples run offline against the fake model — no network, no API key. All
   example data is fake (the phone number is <code>01000000000</code>).</p>
 
   <h3 id="example-order">Shop order from a messy chat message</h3>
@@ -502,6 +548,18 @@ pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError,
 
 <section id="changelog">
   <h2>Changelog</h2>
+  <h3>0.4.0 — 2026-12-29</h3>
+  <p>Multi-provider release: Anthropic and Gemini wire protocols behind the same
+  <code>extract</code> call, more OpenAI-compatible presets (Mistral, xAI, Fireworks,
+  Cerebras, SambaNova, DeepInfra, Perplexity), <code>Schema.union</code> and
+  <code>Schema.map</code>, the <code>Model.Cached</code> LRU decorator, multimodal
+  <code>Message.images</code> / <code>extract_image</code>, and
+  <code>extract_many</code>. <code>Model.Http</code> is the transport name now
+  (<code>Model.OpenAi</code> keeps working). Breaking (pre-1.0): <code>Kind</code>
+  gained <code>Union</code>/<code>Map</code> variants; <code>Message</code>,
+  <code>ChatRequest</code> and <code>Config</code> gained defaulted fields. Provider
+  shapes follow the official docs (checked 2026-12-29) and are covered by offline
+  tests; no live endpoint has been called with a real key yet. Tests: 47 → 80.</p>
   <h3>0.3.1 — 2026-12-29</h3>
 <p>English examples and repository hardening; no behavior changes.</p>
 <ul>
@@ -593,9 +651,9 @@ pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError,
   of it. Any OpenAI-compatible HTTPS endpoint works in principle.</p>
   <h3>Has it been tested against a live endpoint?</h3>
   <p><strong>No.</strong> No live HTTPS call to a real LLM endpoint has been tested yet — no
-  API key has been used. What is tested is everything around that call: 47 offline tests
-  against the fake model cover schemas, validation, retries, modes, request building and
-  response parsing. Treat the live path as unproven until you run it against your endpoint.</p>
+  API key has been used. What is tested is everything around that call: 80 offline tests
+  against the fake model and an HTTP stub cover schemas, validation, retries, modes,
+  providers, request building, headers and response parsing. Treat the live path as unproven until you run it against your endpoint.</p>
   <h3>Is Blood production-ready?</h3>
   <p>No. Blood is early <strong>pre-alpha</strong> with no backward compatibility before 1.0,
   and its TLS/crypto are unaudited. This package is pinned to Blood 0.0.26; pin your
@@ -619,7 +677,7 @@ pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError,
 </section>
 
 <footer>
-  <p>blood-instructor v0.3.1 · MIT © Mohammad Shihab Hossain ·
+  <p>blood-instructor v0.4.0 · MIT © Mohammad Shihab Hossain ·
   <a href="https://github.com/Zul-Qarnain/blood-instructor">GitHub</a> ·
   <a href="https://blood.supply/registry/#/zul-qarnain/instructor">blood.supply registry</a> ·
   <a href="https://github.com/anomalyco/blood">Blood language</a></p>

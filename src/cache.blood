@@ -1,0 +1,174 @@
+namespace instructor
+
+// In-memory LRU cache for model replies, as a `Model` decorator
+// layer: provide it to the right of (closer to the caller than) the
+// real transport, and identical requests are answered from memory
+// instead of calling the model again.
+//
+// ```blood
+// provide { http.Client.Host, instructor.Model.Http(config), instructor.Model.Cached(128) } {
+//     // first extract calls the model; an identical second one does not
+// }
+// ```
+//
+// The key covers provider, model, mode, schema name and schema JSON,
+// temperature, max_tokens, and every message (role, content,
+// images), so different prompts/schemas/settings never collide.
+// Only successful replies are cached. Note the cache sits at the
+// transport seam: a validation-failing reply is cached too, but the
+// retry correction request differs from the original, so retries
+// still reach the model; repeating the exact same extraction later
+// replays the same replies. Capacity `0` disables storing (every
+// call is a miss). The cache is per-`provide`-block, in memory
+// only; concurrent identical misses may both call the inner model.
+
+// Cache counters, from `CacheCtrl.stats`.
+@derive(Copy, std.Eq, std.Show)
+pub struct CacheStats {
+    pub hits: u64 = 0,
+    pub misses: u64 = 0,
+    pub size: u64 = 0,
+    pub capacity: u64 = 0,
+}
+
+/// Inspection seam for `Model.Cached`, provided alongside it.
+pub service CacheCtrl {
+    fn stats() -> CacheStats;
+    /// Drop every cached reply. Hit/miss counters keep running.
+    fn clear();
+}
+
+struct CacheEntry {
+    key: str,
+    completion: Completion,
+}
+
+struct CacheState {
+    entries: Vec<CacheEntry>,
+    hits: u64,
+    misses: u64,
+    capacity: u64,
+}
+
+pub layer Model.Cached(capacity: u64): Model, CacheCtrl needs { Model } {
+    let state: std.sync.Shared<std.sync.Mutex<CacheState>> = cache_state(capacity)
+
+    fn complete(req: ChatRequest) -> Completion fails { Error } {
+        let key = cache_key(req)
+        let cached = std.sync.Shared.with_mutex(state, { mut s =>
+            let found: Option<Completion> = .None
+            for i in 0..s.entries.len() {
+                if s.entries[i].key == key {
+                    found = .Some(s.entries[i].completion.clone())
+                    // Move to the back: most-recently-used end.
+                    let entry = s.entries[i].clone()
+                    let rest: Vec<CacheEntry> = []
+                    for j in 0..s.entries.len() {
+                        if j != i { rest.push(s.entries[j].clone()) }
+                    }
+                    rest.push(entry)
+                    s.entries = rest
+                    break
+                }
+            }
+            if found is .Some(_) {
+                s.hits += 1
+            } else {
+                s.misses += 1
+            }
+            found
+        })
+        match cached {
+            .Some(completion) => completion,
+            .None => {
+                let completion = Model.complete(req)?
+                std.sync.Shared.with_mutex(state, { mut s =>
+                    if s.capacity > 0 {
+                        // Another caller may have stored it meanwhile.
+                        let present = false
+                        for i in 0..s.entries.len() {
+                            if s.entries[i].key == key { present = true }
+                        }
+                        if !present {
+                            s.entries.push(CacheEntry { key: key.clone(), completion: completion.clone() })
+                            while s.entries.len() > s.capacity {
+                                let rest: Vec<CacheEntry> = []
+                                for j in 1..s.entries.len() {
+                                    rest.push(s.entries[j].clone())
+                                }
+                                s.entries = rest
+                            }
+                        }
+                    }
+                })
+                completion
+            }
+        }
+    }
+
+    fn stats() -> CacheStats {
+        std.sync.Shared.with_mutex(state, { s =>
+            CacheStats { hits: s.hits, misses: s.misses, size: s.entries.len(), capacity: s.capacity }
+        })
+    }
+
+    fn clear() {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.entries = []
+        })
+    }
+}
+
+/// Length-prefixed key parts, so no two different requests can
+/// produce the same key by shifting text across a boundary.
+fn cache_key(req: ChatRequest) -> str {
+    let out = ""
+    push_key_part(mut out, provider_name(req.provider))
+    push_key_part(mut out, req.model)
+    push_key_part(mut out, mode_name(req.mode))
+    push_key_part(mut out, req.schema_name)
+    push_key_part(mut out, req.schema_json)
+    match req.temperature {
+        .Some(temperature) => push_key_part(mut out, "temperature:$temperature"),
+        .None => push_key_part(mut out, "temperature:"),
+    }
+    match req.max_tokens {
+        .Some(max_tokens) => push_key_part(mut out, "max_tokens:$max_tokens"),
+        .None => push_key_part(mut out, "max_tokens:"),
+    }
+    for i in 0..req.messages.len() {
+        push_key_part(mut out, req.messages[i].role)
+        push_key_part(mut out, req.messages[i].content)
+        for j in 0..req.messages[i].images.len() {
+            push_key_part(mut out, "image:${req.messages[i].images[j]}")
+        }
+    }
+    out
+}
+
+fn push_key_part(mut out: str, part: str) {
+    out.push("${part.len()}:$part;")
+}
+
+fn provider_name(provider: Provider) -> str {
+    match provider {
+        .OpenAiCompat => "openai-compat",
+        .Anthropic => "anthropic",
+        .Gemini => "gemini",
+    }
+}
+
+fn mode_name(mode: Mode) -> str {
+    match mode {
+        .JsonSchema => "json-schema",
+        .Tools => "tools",
+        .JsonObject => "json-object",
+        .MdJson => "md-json",
+    }
+}
+
+fn cache_state(capacity: u64) -> std.sync.Shared<std.sync.Mutex<CacheState>> {
+    std.sync.Shared.new_mutex<CacheState>(
+        CacheState { entries: [], hits: 0, misses: 0, capacity: capacity },
+    )
+}

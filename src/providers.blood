@@ -1,0 +1,529 @@
+namespace instructor
+
+// Anthropic (Messages API) and Gemini (`generateContent`) wire
+// translation, plus per-provider image encoding. Everything here is
+// pure text-in/text-out and public where custom `Model` layers can
+// reuse it; the HTTP transport in `client.blood` is a thin shell
+// over these builders/parsers. Shapes follow the providers' official
+// API documentation (checked 2026-12-29); no live endpoint has been
+// called with a real key, so treat first live use as a smoke test.
+
+// ---------- shared helpers ----------
+
+fn json_field_str(node: std.json.Value, name: str) -> str {
+    if node.get_view(name) is .Some(value) {
+        if value.as_str() is .Some(text) {
+            return text.clone()
+        }
+    }
+    ""
+}
+
+fn json_field_u64(node: std.json.Value, name: str) -> u64 {
+    if node.get_view(name) is .Some(value) {
+        if value.as_u64() is .Some(n) {
+            return n
+        }
+    }
+    0
+}
+
+/// System-role messages concatenated, for providers that take the
+/// system prompt outside the message list (Anthropic `system`,
+/// Gemini `systemInstruction`). Images on system messages are
+/// ignored: neither API accepts them there.
+fn system_text(messages: Vec<Message>) -> str {
+    let out = ""
+    for i in 0..messages.len() {
+        if messages[i].role == "system" {
+            if out.len() > 0 { out.push("\n") }
+            out.push(messages[i].content)
+        }
+    }
+    out
+}
+
+/// Split `data:<media-type>;base64,<data>` into (media type, data).
+fn parse_data_uri(image: str) -> Option<(str, str)> {
+    if !image.starts_with("data:") { return .None }
+    let marker = try image.find(";base64,")
+    match marker {
+        .Ok(at) => {
+            if at <= 5 { return .None }
+            .Some((image[5..at].clone(), image[at + 8..image.len()].clone()))
+        }
+        .Err(_) => .None,
+    }
+}
+
+fn image_mime_from_url(url: str) -> str {
+    let lowered = lower_ascii(url)
+    if lowered.contains(".png") { return "image/png" }
+    if lowered.contains(".jpg") || lowered.contains(".jpeg") { return "image/jpeg" }
+    if lowered.contains(".webp") { return "image/webp" }
+    if lowered.contains(".gif") { return "image/gif" }
+    ""
+}
+
+// ---------- OpenAI-compatible message encoding ----------
+
+/// The `messages` array for a chat-completions body. Plain text
+/// messages encode exactly as `{"role":...,"content":...}` (as they
+/// did before multimodal support); a message with images becomes
+/// content parts: one text part (when content is non-empty) plus an
+/// `image_url` part per image (URL or data URI, passed through).
+fn openai_messages_json(messages: Vec<Message>) -> str {
+    let out = "["
+    for i in 0..messages.len() {
+        let message = messages[i].clone()
+        if i > 0 { out.push(",") }
+        if message.images.len() == 0 {
+            out.push("{\"role\":${std.json.encode(message.role)},\"content\":${std.json.encode(message.content)}}")
+        } else {
+            let parts = "["
+            let first = true
+            if message.content.len() > 0 {
+                parts.push("{\"type\":\"text\",\"text\":${std.json.encode(message.content)}}")
+                first = false
+            }
+            for j in 0..message.images.len() {
+                if !first { parts.push(",") }
+                first = false
+                parts.push("{\"type\":\"image_url\",\"image_url\":{\"url\":${std.json.encode(message.images[j])}}}")
+            }
+            parts.push("]")
+            out.push("{\"role\":${std.json.encode(message.role)},\"content\":$parts}")
+        }
+    }
+    out.push("]")
+    out
+}
+
+// ---------- Anthropic ----------
+
+/// True when the schema root is not a JSON object. Anthropic tool
+/// `input_schema` must be an object schema, so such schemas are
+/// wrapped in a `{"value": <schema>}` envelope on the way out and
+/// unwrapped on the way back (the transport does both; see
+/// `build_anthropic_body`).
+fn anthropic_wraps_schema(schema_json: str) -> bool {
+    let parsed = try std.json.Value.parse(schema_json)
+    match parsed {
+        .Ok(root) => json_field_str(root, "type") != "object",
+        .Err(_) => false,
+    }
+}
+
+/// Strict tool use requires `additionalProperties: false` on every
+/// object; a `Schema.map` anywhere in the schema breaks that, so
+/// `strict` is only sent when no map is present. The forced tool
+/// call and local validation still apply either way.
+fn anthropic_strict_ok(schema_json: str) -> bool {
+    !schema_json.contains("\"additionalProperties\":{")
+}
+
+fn anthropic_input_schema(schema_json: str) -> str {
+    if anthropic_wraps_schema(schema_json) {
+        "{\"type\":\"object\",\"properties\":{\"value\":$schema_json},\"required\":[\"value\"],\"additionalProperties\":false}"
+    } else {
+        schema_json.clone()
+    }
+}
+
+fn anthropic_messages_json(messages: Vec<Message>) -> str {
+    let out = "["
+    let first = true
+    for i in 0..messages.len() {
+        let message = messages[i].clone()
+        if message.role == "system" { continue }
+        let role = if message.role == "assistant" { "assistant" } else { "user" }
+        if !first { out.push(",") }
+        first = false
+        if message.images.len() == 0 {
+            out.push("{\"role\":\"$role\",\"content\":${std.json.encode(message.content)}}")
+        } else {
+            let blocks = "["
+            let block_first = true
+            for j in 0..message.images.len() {
+                if !block_first { blocks.push(",") }
+                block_first = false
+                match parse_data_uri(message.images[j]) {
+                    .Some((media_type, data)) => blocks.push(
+                        "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":${std.json.encode(media_type)},\"data\":${std.json.encode(data)}}}",
+                    ),
+                    .None => blocks.push(
+                        "{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":${std.json.encode(message.images[j])}}}",
+                    ),
+                }
+            }
+            if message.content.len() > 0 {
+                if !block_first { blocks.push(",") }
+                blocks.push("{\"type\":\"text\",\"text\":${std.json.encode(message.content)}}")
+            }
+            blocks.push("]")
+            out.push("{\"role\":\"$role\",\"content\":$blocks}")
+        }
+    }
+    out.push("]")
+    out
+}
+
+/// The Anthropic Messages API request body for `req`, as JSON text.
+/// System messages become the top-level `system` string; assistant
+/// turns keep their role, everything else is `user`.
+/// `.JsonSchema`/`.Tools` mode sends one forced tool whose
+/// `input_schema` is the schema (`strict: true` unless the schema
+/// contains a `Schema.map`); a non-object root schema is wrapped in
+/// a `{"value": ...}` envelope. `.JsonObject`/`.MdJson` sends no
+/// tool and relies on the system prompt plus local validation.
+/// `max_tokens` is required by the API: `req.max_tokens`, else 4096.
+/// Note: some newest Anthropic models reject a forced `tool_choice`
+/// with HTTP 400; if yours does, use `.JsonObject` mode (the error
+/// body is preserved in `Error.Http` either way).
+pub fn build_anthropic_body(req: ChatRequest) -> str {
+    let max_tokens = match req.max_tokens {
+        .Some(n) => n,
+        .None => 4096,
+    }
+    let out = "{\"model\":${std.json.encode(req.model)},\"max_tokens\":$max_tokens"
+    let system = system_text(req.messages)
+    if system.len() > 0 {
+        out.push(",\"system\":${std.json.encode(system)}")
+    }
+    out.push(",\"messages\":${anthropic_messages_json(req.messages)}")
+    if req.temperature is .Some(temperature) {
+        out.push(",\"temperature\":$temperature")
+    }
+    match req.mode {
+        .JsonSchema => out.push(anthropic_tool_json(req)),
+        .Tools => out.push(anthropic_tool_json(req)),
+        .JsonObject => {},
+        .MdJson => {},
+    }
+    out.push("}")
+    out
+}
+
+fn anthropic_tool_json(req: ChatRequest) -> str {
+    let strict = if anthropic_strict_ok(req.schema_json) { ",\"strict\":true" } else { "" }
+    let name = std.json.encode(req.schema_name)
+    ",\"tools\":[{\"name\":$name,\"description\":\"Extract the structured data described by the input schema.\",\"input_schema\":${anthropic_input_schema(req.schema_json)}$strict}],\"tool_choice\":{\"type\":\"tool\",\"name\":$name,\"disable_parallel_tool_use\":true}"
+}
+
+/// Pull the reply out of an Anthropic Messages API response body:
+/// a `tool_use` block's `input` object (preferred), else the
+/// concatenated `text` blocks (JSON text fallback). Usage counts
+/// cache tokens as prompt tokens. `stop_reason: "max_tokens"` is
+/// normalized to `finish_reason: "length"`; `"refusal"` is a
+/// `BadResponse`. An API error body is a `BadResponse` carrying the
+/// provider's error type and message. If the schema root was not an
+/// object, the tool input is the `{"value": ...}` envelope (the
+/// transport unwraps it; direct callers see it as sent).
+pub fn parse_anthropic_completion(body: str) -> Completion fails { Error } {
+    parse_anthropic_completion_wrapped(body, false)?
+}
+
+fn parse_anthropic_completion_wrapped(body: str, wrapped: bool) -> Completion fails { Error } {
+    let parsed = try std.json.Value.parse(body)
+    let root = match parsed {
+        .Ok(value) => value,
+        .Err(_) => fail Error.BadResponse { message: "response body is not JSON" },
+    }
+    if root.get_view("error") is .Some(error_node) {
+        fail Error.BadResponse {
+            message: "anthropic error ${json_field_str(error_node, "type")}: ${truncate(json_field_str(error_node, "message"))}",
+        }
+    }
+    let usage = Usage {}
+    if root.get_view("usage") is .Some(node) {
+        usage.prompt_tokens = json_field_u64(node, "input_tokens")
+            + json_field_u64(node, "cache_creation_input_tokens")
+            + json_field_u64(node, "cache_read_input_tokens")
+        usage.completion_tokens = json_field_u64(node, "output_tokens")
+        usage.total_tokens = usage.prompt_tokens + usage.completion_tokens
+    }
+    let stop_reason = json_field_str(root, "stop_reason")
+    let text = ""
+    let tool_text: Option<str> = .None
+    let saw_content = false
+    if root.get_view("content") is .Some(content) {
+        if content.kind() == .Array {
+            saw_content = true
+            for i in 0..content.len() {
+                if content.at_view(i) is .Some(block) {
+                    let block_type = json_field_str(block, "type")
+                    if block_type == "tool_use" {
+                        if block.get_view("input") is .Some(input) {
+                            let input_value = input.clone()
+                            if wrapped && input_value.len() == 1 {
+                                if input_value.get_view("value") is .Some(inner) {
+                                    tool_text = .Some(std.json.encode(inner.clone()))
+                                }
+                            }
+                            if tool_text is .None {
+                                tool_text = .Some(std.json.encode(input_value))
+                            }
+                        }
+                    } else if block_type == "text" {
+                        text.push(json_field_str(block, "text"))
+                    }
+                }
+            }
+        }
+    }
+    if stop_reason == "refusal" {
+        let detail = if text.len() > 0 { ": ${truncate(text)}" } else { "" }
+        fail Error.BadResponse { message: "model refused (stop_reason: refusal)$detail" }
+    }
+    let finish = if stop_reason == "max_tokens" { "length" } else { stop_reason.clone() }
+    match tool_text {
+        .Some(tool_json) => Completion { text: tool_json, usage: usage, finish_reason: finish },
+        .None => {
+            if saw_content {
+                Completion { text: text, usage: usage, finish_reason: finish }
+            } else {
+                fail Error.BadResponse { message: "response has no content blocks" }
+            }
+        }
+    }
+}
+
+// ---------- Gemini ----------
+
+/// Convert a JSON Schema (as produced by `Schema.to_json_schema`)
+/// to the keyword subset Gemini's `responseJsonSchema` accepts:
+/// `type`, `format`, `title`, `description`, `enum`, `items`,
+/// `prefixItems`, `minItems`, `maxItems`, `minimum`, `maximum`,
+/// `anyOf`, `oneOf`, `properties`, `additionalProperties`,
+/// `required`, `$defs`, `$ref`. Everything else (`pattern`,
+/// `minLength`/`maxLength`, `default`, `minProperties`, ...) is
+/// stripped recursively — those constraints are still enforced by
+/// local validation and the retry loop, they just are not sent.
+/// Property names are never filtered, even one literally named
+/// `pattern`. Unparseable input is returned unchanged.
+pub fn gemini_schema_json(schema_json: str) -> str {
+    let parsed = try std.json.Value.parse(schema_json)
+    match parsed {
+        .Ok(root) => gemini_filter_schema(root),
+        .Err(_) => schema_json.clone(),
+    }
+}
+
+fn gemini_keyword_allowed(name: str) -> bool {
+    let allowed: Vec<str> = [
+        "type", "format", "title", "description", "enum", "items",
+        "prefixItems", "minItems", "maxItems", "minimum", "maximum",
+        "anyOf", "oneOf", "properties", "additionalProperties",
+        "required", "$$defs", "$$ref",
+    ]
+    allowed.contains(name)
+}
+
+fn gemini_filter_schema(node: std.json.Value) -> str {
+    match node {
+        .Object { keys, values } => {
+            let out = "{"
+            let first = true
+            for i in 0..keys.len() {
+                let key = keys[i].clone()
+                if !gemini_keyword_allowed(key) { continue }
+                if !first { out.push(",") }
+                first = false
+                let value = values[i].clone()
+                if key == "properties" || key == "$$defs" {
+                    out.push("${std.json.encode(key)}:${gemini_filter_schema_map(value)}")
+                } else if key == "items" || key == "additionalProperties" {
+                    if value.kind() == .Object {
+                        out.push("${std.json.encode(key)}:${gemini_filter_schema(value)}")
+                    } else {
+                        out.push("${std.json.encode(key)}:${std.json.encode(value)}")
+                    }
+                } else if key == "anyOf" || key == "oneOf" || key == "prefixItems" {
+                    let list = "["
+                    if value.kind() == .Array {
+                        for j in 0..value.len() {
+                            if j > 0 { list.push(",") }
+                            if value.at_view(j) is .Some(item) {
+                                list.push(gemini_filter_schema(item.clone()))
+                            }
+                        }
+                    }
+                    list.push("]")
+                    out.push("${std.json.encode(key)}:$list")
+                } else {
+                    out.push("${std.json.encode(key)}:${std.json.encode(value)}")
+                }
+            }
+            out.push("}")
+            out
+        }
+        _ => std.json.encode(node),
+    }
+}
+
+/// `properties`/`$defs` values: keys are names, values are schemas.
+fn gemini_filter_schema_map(node: std.json.Value) -> str {
+    match node {
+        .Object { keys, values } => {
+            let out = "{"
+            for i in 0..keys.len() {
+                if i > 0 { out.push(",") }
+                out.push("${std.json.encode(keys[i])}:${gemini_filter_schema(values[i].clone())}")
+            }
+            out.push("}")
+            out
+        }
+        _ => std.json.encode(node),
+    }
+}
+
+fn gemini_contents_json(messages: Vec<Message>) -> str {
+    let out = "["
+    let first = true
+    for i in 0..messages.len() {
+        let message = messages[i].clone()
+        if message.role == "system" { continue }
+        let role = if message.role == "assistant" { "model" } else { "user" }
+        if !first { out.push(",") }
+        first = false
+        let parts = "["
+        let part_first = true
+        for j in 0..message.images.len() {
+            if !part_first { parts.push(",") }
+            part_first = false
+            match parse_data_uri(message.images[j]) {
+                .Some((media_type, data)) => parts.push(
+                    "{\"inlineData\":{\"mimeType\":${std.json.encode(media_type)},\"data\":${std.json.encode(data)}}}",
+                ),
+                .None => {
+                    // Remote images go as fileData; Gemini may
+                    // require the file to be reachable/registered
+                    // with it, so data URIs are the reliable route.
+                    let mime = image_mime_from_url(message.images[j])
+                    if mime.len() > 0 {
+                        parts.push("{\"fileData\":{\"mimeType\":${std.json.encode(mime)},\"fileUri\":${std.json.encode(message.images[j])}}}")
+                    } else {
+                        parts.push("{\"fileData\":{\"fileUri\":${std.json.encode(message.images[j])}}}")
+                    }
+                }
+            }
+        }
+        if message.content.len() > 0 || message.images.len() == 0 {
+            if !part_first { parts.push(",") }
+            parts.push("{\"text\":${std.json.encode(message.content)}}")
+        }
+        parts.push("]")
+        out.push("{\"role\":\"$role\",\"parts\":$parts}")
+    }
+    out.push("]")
+    out
+}
+
+/// The Gemini `generateContent` request body for `req`, as JSON
+/// text. System messages become `systemInstruction`; assistant
+/// turns become role `model`, everything else `user`. Every mode
+/// except `.MdJson` sends `responseMimeType: "application/json"`
+/// plus `responseJsonSchema` (see `gemini_schema_json` for the
+/// keyword conversion); `.MdJson` sends neither. `temperature`
+/// and `max_tokens` map to `temperature` / `maxOutputTokens`.
+pub fn build_gemini_body(req: ChatRequest) -> str {
+    let out = "{"
+    let first = true
+    let system = system_text(req.messages)
+    if system.len() > 0 {
+        out.push("\"systemInstruction\":{\"parts\":[{\"text\":${std.json.encode(system)}}]}")
+        first = false
+    }
+    if !first { out.push(",") }
+    out.push("\"contents\":${gemini_contents_json(req.messages)}")
+    let generation = ""
+    match req.mode {
+        .MdJson => {},
+        _ => {
+            generation.push("\"responseMimeType\":\"application/json\",\"responseJsonSchema\":${gemini_schema_json(req.schema_json)}")
+        }
+    }
+    if req.temperature is .Some(temperature) {
+        if generation.len() > 0 { generation.push(",") }
+        generation.push("\"temperature\":$temperature")
+    }
+    if req.max_tokens is .Some(max_tokens) {
+        if generation.len() > 0 { generation.push(",") }
+        generation.push("\"maxOutputTokens\":$max_tokens")
+    }
+    if generation.len() > 0 {
+        out.push(",\"generationConfig\":{$generation}")
+    }
+    out.push("}")
+    out
+}
+
+/// Pull the reply out of a Gemini `generateContent` response body:
+/// the concatenated `text` parts of the first candidate (thought
+/// parts skipped), plus `usageMetadata` (thought tokens count as
+/// completion tokens; `totalTokenCount` wins when present).
+/// `finishReason: "MAX_TOKENS"` is normalized to
+/// `finish_reason: "length"`; any other non-`STOP` finish reason
+/// (e.g. `SAFETY`) and a `promptFeedback.blockReason` are
+/// `BadResponse`. An API error body is a `BadResponse` carrying the
+/// provider's status and message.
+pub fn parse_gemini_completion(body: str) -> Completion fails { Error } {
+    let parsed = try std.json.Value.parse(body)
+    let root = match parsed {
+        .Ok(value) => value,
+        .Err(_) => fail Error.BadResponse { message: "response body is not JSON" },
+    }
+    if root.get_view("error") is .Some(error_node) {
+        fail Error.BadResponse {
+            message: "gemini error ${json_field_str(error_node, "status")}: ${truncate(json_field_str(error_node, "message"))}",
+        }
+    }
+    if root.get_view("promptFeedback") is .Some(feedback) {
+        let block_reason = json_field_str(feedback, "blockReason")
+        if block_reason.len() > 0 {
+            fail Error.BadResponse { message: "prompt blocked by gemini: $block_reason" }
+        }
+    }
+    let usage = Usage {}
+    if root.get_view("usageMetadata") is .Some(node) {
+        usage.prompt_tokens = json_field_u64(node, "promptTokenCount")
+        usage.completion_tokens = json_field_u64(node, "candidatesTokenCount")
+            + json_field_u64(node, "thoughtsTokenCount")
+        usage.total_tokens = json_field_u64(node, "totalTokenCount")
+        if usage.total_tokens == 0 {
+            usage.total_tokens = usage.prompt_tokens + usage.completion_tokens
+        }
+    }
+    if root.get_view("candidates") is .Some(candidates) {
+        if candidates.at_view(0) is .Some(first) {
+            let finish_reason = json_field_str(first, "finishReason")
+            if finish_reason.len() > 0 && finish_reason != "STOP" && finish_reason != "MAX_TOKENS" {
+                fail Error.BadResponse { message: "generation stopped: $finish_reason" }
+            }
+            let text = ""
+            if first.get_view("content") is .Some(content) {
+                if content.get_view("parts") is .Some(parts) {
+                    if parts.kind() == .Array {
+                        for i in 0..parts.len() {
+                            if parts.at_view(i) is .Some(part) {
+                                let is_thought = match part.get_view("thought") {
+                                    .Some(flag) => match flag.clone() {
+                                        .Bool { value } => value,
+                                        _ => false,
+                                    },
+                                    .None => false,
+                                }
+                                if !is_thought {
+                                    text.push(json_field_str(part, "text"))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let finish = if finish_reason == "MAX_TOKENS" { "length" } else { "stop" }
+            return Completion { text: text, usage: usage, finish_reason: finish }
+        }
+    }
+    fail Error.BadResponse { message: "response has no candidates[0]" }
+}

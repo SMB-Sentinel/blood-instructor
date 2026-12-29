@@ -1,0 +1,39 @@
+namespace instructor.examples.gemini
+
+/// Extract with a Google Gemini config, including a union schema
+/// (success object or error object) and a map schema (scores by
+/// subject). Runs offline against the fake model; for live use swap
+/// the fake for the HTTP transport:
+///
+///     provide { http.Client.Host, instructor.Model.Http(config.clone()) } { ... }
+///
+/// with your API key in the preset call (from a secret store, never
+/// committed) and your model id. Gemini receives the schema as
+/// `responseJsonSchema` with unsupported keywords stripped; local
+/// validation still enforces the full schema.
+/// Run: blood run instructor.examples.gemini.main
+pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError, std.json.Bad } {
+    let schema = instructor.Schema.union([
+        instructor.Schema.object([
+            instructor.Field.req("student", instructor.Schema.string()),
+            instructor.Field.req("scores", instructor.Schema.map(
+                instructor.Schema.integer().range(0.0, 100.0),
+            )),
+        ]),
+        instructor.Schema.object([
+            instructor.Field.req("error", instructor.Schema.string()),
+        ]),
+    ])
+    let config = instructor.Config.gemini("your-gemini-model-id", "")
+    provide { instructor.Model.Fake([
+        "{\"student\":\"Alex Carter\",\"scores\":{\"math\":90,\"english\":85}}",
+    ]) } {
+        let outcome = instructor.extract(
+            schema,
+            "report_card",
+            "Alex Carter scored 90 in math and 85 in english",
+            config,
+        )?
+        std.sys.Stdio.write_out("${std.json.format_pretty(outcome.text)?}\n")?
+    }
+}

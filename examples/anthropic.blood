@@ -1,0 +1,33 @@
+namespace instructor.examples.anthropic
+
+/// Extract with an Anthropic (Claude) config. Runs offline against
+/// the fake model; the config is the real preset, so swapping the
+/// fake for the HTTP transport is the only change for live use:
+///
+///     provide { http.Client.Host, instructor.Model.Http(config.clone()) } { ... }
+///
+/// with your API key in the preset call (from a secret store, never
+/// committed) and your model id. `.JsonSchema` mode sends a forced
+/// strict tool call; if your model rejects forced tool choice, set
+/// `mode: .JsonObject` on the config.
+/// Run: blood run instructor.examples.anthropic.main
+pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError, std.json.Bad } {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("customer", instructor.Schema.string().length(1, 80)),
+        instructor.Field.req("phone", instructor.Schema.string().pattern("^01[0-9]{9}$")),
+        instructor.Field.req("quantity", instructor.Schema.integer().range(1.0, 100.0).default_int(1)),
+        instructor.Field.req("payment", instructor.Schema.enumeration(["cash", "card"]).default_str("cash")),
+    ])
+    let config = instructor.Config.anthropic("your-claude-model-id", "")
+    provide { instructor.Model.Fake([
+        "{\"customer\":\"Alex Carter\",\"phone\":\"01000000000\",\"quantity\":2}",
+    ]) } {
+        let outcome = instructor.extract(
+            schema,
+            "order",
+            "Hi, I'd like 2 printed kurtis please. Alex Carter, number 01000000000",
+            config,
+        )?
+        std.sys.Stdio.write_out("${std.json.format_pretty(outcome.text)?}\n")?
+    }
+}

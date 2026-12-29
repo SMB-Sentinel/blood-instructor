@@ -3,7 +3,7 @@
 [![CI](https://github.com/Zul-Qarnain/blood-instructor/actions/workflows/ci.yml/badge.svg)](https://github.com/Zul-Qarnain/blood-instructor/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Blood 0.0.26](https://img.shields.io/badge/Blood-0.0.26-red.svg)](https://github.com/anomalyco/blood)
-[![Tests](https://img.shields.io/badge/tests-47%20offline-brightgreen.svg)](#develop)
+[![Tests](https://img.shields.io/badge/tests-80%20offline-brightgreen.svg)](#develop)
 [![blood.supply](https://img.shields.io/badge/blood.supply-zul--qarnain%2Finstructor-red.svg)](https://blood.supply/registry/#/zul-qarnain/instructor)
 [![Docs](https://img.shields.io/badge/docs-zul--qarnain.github.io-blue.svg)](https://zul-qarnain.github.io/blood-instructor/)
 
@@ -44,7 +44,9 @@ library; this is an original implementation for Blood, no code copied.
 ## Features
 
 - **Schema builder** — strings, integers, numbers, booleans, enums,
-  arrays, nested objects, optional/nullable fields
+  arrays, nested objects, optional/nullable fields, **unions**
+  (`Schema.union([...])`, any one branch) and **maps**
+  (`Schema.map(value_schema)`, arbitrary string keys)
 - **Validation with paths** — every problem collected at once
   (`$.items[2].qty`), fed back to the model for one-shot repair
 - **Retry loop** — `max_retries` re-asks with the exact errors;
@@ -75,10 +77,22 @@ library; this is an original implementation for Blood, no code copied.
   retrying truncated JSON; `Config.on_event` hooks report
   attempt/validation/retry/success; transport failures (429/5xx,
   network) retry with exponential backoff via `Config.retry`
-- **Provider presets** — `Config.openai/groq/openrouter/together/
-  deepseek(model, key)` fill in OpenAI-compatible base URLs
-- **List extraction** — `extract_list` / `extract_list_typed<T>`
-  pull a list of schema-fitting items
+- **Providers** — OpenAI-compatible endpoints (OpenAI, Groq,
+  OpenRouter, Together, DeepSeek, Mistral, xAI, Fireworks,
+  Cerebras, SambaNova, DeepInfra, Perplexity), plus native
+  **Anthropic** (Messages API, forced strict tool) and **Gemini**
+  (`generateContent`, `responseJsonSchema`) wire protocols behind
+  the same `extract` call — same retry loop, validation, usage and
+  budgets. Presets: `Config.openai/groq/.../anthropic/gemini(model, key)`
+- **List and batch extraction** — `extract_list` /
+  `extract_list_typed<T>` pull a list of schema-fitting items;
+  `extract_many` runs one schema over many prompts and returns a
+  per-item `Result` for each
+- **Cache** — `Model.Cached(capacity)` LRU decorator layer:
+  identical requests are answered from memory, with
+  `CacheCtrl.stats()` hit/miss counters
+- **Multimodal** — attach images (URLs or `data:` URIs) via
+  `Message.images` or `extract_image`; encoded per provider
 - **Forgiving reply parsing** — code fences and prose around the JSON
   are stripped; content-parts response shapes are understood
 - **Typed results** — decode straight into your `@derive(std.Json)`
@@ -86,12 +100,12 @@ library; this is an original implementation for Blood, no code copied.
 - **Swappable transports** — transports are Blood services:
   `Model.OpenAi` for real endpoints, `Model.Fake` for offline tests,
   or your own layer (see the custom-transport example)
-- **No network in tests** — 47 tests, fake model only, no API key
+- **No network in tests** — 80 tests, fake model and HTTP stub only, no API key
 
 ## Install
 
 Listed on the [blood.supply registry](https://blood.supply/registry/#/zul-qarnain/instructor)
-as `zul-qarnain/instructor` v0.3.1. The registry's pinned install
+as `zul-qarnain/instructor` v0.4.0. The registry's pinned install
 command:
 
 ```sh
@@ -101,7 +115,7 @@ blood pkg add github:Zul-Qarnain/blood-instructor@9e61a68c97e3c6591b90a434102ada
 Or install by tag directly from Git:
 
 ```sh
-blood pkg add github:Zul-Qarnain/blood-instructor@v0.3.1 --name instructor
+blood pkg add github:Zul-Qarnain/blood-instructor@v0.4.0 --name instructor
 ```
 
 `blood pkg add` prints the capability lines this package needs (it
@@ -137,7 +151,7 @@ pub fn main() fails { instructor.Error, std.sys.IoError } {
         max_retries: 3,
         temperature: .Some(0.0),
     }
-    provide { http.Client.Host, instructor.Model.OpenAi(config) } {
+    provide { http.Client.Host, instructor.Model.Http(config.clone()) } {
         let order = instructor.extract_typed<Order>(
             schema,
             "order",
@@ -169,6 +183,13 @@ Schemas (`instructor.Schema`):
   `enumeration(["a", "b"])`, `array(item_schema)`,
   `object([Field.req(name, schema), Field.opt(name, schema)])`,
   `optional(schema)` (also allows JSON `null`),
+  `union([branch, ...])` (any one branch fits; defaults come from
+  the first fitting branch), `map(value_schema)` (object with
+  arbitrary string keys; `.length` bounds the entry count). Note:
+  map emits `additionalProperties: <schema>`, which OpenAI strict
+  mode and Anthropic strict tools reject — use `.Tools` /
+  `.JsonObject` / `.MdJson` mode for map schemas there; local
+  validation enforces the map either way,
   presets `email()`, `url()`, `date()`, `uuid()`, `slug()`, `semver()`
 - Refinements: `.describe(text)`, `.range(min, max)` (numbers),
   `.pattern(regex)` (strings), `.length(min, max)` (string characters /
@@ -187,6 +208,12 @@ Extraction:
   cumulative `usage`, `finish_reason`
 - `extract_list(item_schema, name, prompt, config)` /
   `extract_list_typed<T>(...)` — a list of fitting items
+- `extract_many(schema, name, prompts, config)` —
+  `Vec<Result<Outcome, Error>>`, sequential, one result per prompt
+  in input order; a failure does not stop the rest
+- `extract_image(schema, name, prompt, image, config)` — one image
+  (URL or `data:` URI) attached to the prompt; for several images
+  set `Message.images` and use `extract_messages`
 - `schema_errors(schema)` — schema mistakes, checked before any
   model call
 - `extract_messages(schema, name, messages, config)` — full message list
@@ -195,24 +222,60 @@ Extraction:
 - `validate(schema, value) -> Vec<Issue>` and `validate_text(schema, text)`
   — the validator on its own, no model involved
 - `apply_defaults(schema, value)` — fill schema defaults into a value
-- `build_request_body(req)` / `parse_reply_content(body)` — building
-  blocks for custom `Model` layers
+- `build_request_body(req)` / `parse_reply_content(body)` /
+  `parse_completion(body)` — OpenAI-compatible building blocks for
+  custom `Model` layers; `build_anthropic_body` /
+  `parse_anthropic_completion`, `build_gemini_body` /
+  `parse_gemini_completion` and `gemini_schema_json` for the other
+  providers
 
-Config (`instructor.Config`): `base_url` (default
-`https://api.openai.com/v1`; any OpenAI-compatible **HTTPS** endpoint
-works — Blood's `pkg/http` client rejects plain `http://`, so a local
-server like Ollama needs an HTTPS proxy in front of it), `api_key`
-(empty = no auth header), `model`, `max_retries` (default 3),
-`mode`: `.JsonSchema` (strict `response_format`) or `.JsonObject`
-(schema in the prompt, for endpoints without structured outputs),
-`temperature` / `max_tokens` (`.None` = endpoint default),
-`system_prompt` (extra instructions appended to the built-in system
-message).
+Config (`instructor.Config`): `provider` (`.OpenAiCompat` default,
+`.Anthropic`, `.Gemini`), `base_url`, `api_key` (empty = no auth
+header; sent as Bearer / `x-api-key` / `x-goog-api-key` per
+provider), `headers` (extra `Header { name, value }` pairs sent
+after provider auth, same name replaces), `model`, `max_retries`
+(default 3), `mode`, `temperature` / `max_tokens` (`.None` =
+endpoint default; Anthropic requires `max_tokens`, so it defaults
+to 4096 there), `system_prompt` (extra instructions appended to
+the built-in system message), `token_budget`, `retry`, `on_event`,
+`context`. Any OpenAI-compatible **HTTPS** endpoint works as
+`base_url` — Blood's `pkg/http` client rejects plain `http://`, so
+a local server like Ollama needs an HTTPS proxy in front of it.
+Pass the same config to the transport layer and to `extract`
+(`config.clone()` for the layer, which takes ownership).
+
+Providers and modes:
+
+| Provider | Presets | `.JsonSchema` / `.Tools` | `.JsonObject` | `.MdJson` |
+|---|---|---|---|---|
+| OpenAI-compatible | `openai`, `groq`, `openrouter`, `together`, `deepseek`, `mistral`, `xai`, `fireworks`, `cerebras`, `sambanova`, `deepinfra`, `perplexity` | strict `response_format` / forced function call | `json_object`, schema in prompt | fence, no `response_format` |
+| Anthropic | `anthropic` | forced strict tool (`strict` dropped if the schema contains a map; non-object roots wrapped in `{"value": ...}`) | JSON text, schema in system prompt | fenced JSON text |
+| Gemini | `gemini` | `responseJsonSchema` (converted to Gemini's keyword subset) | same | fence, no schema config |
+
+Anthropic notes: `anthropic-version` is pinned to `2023-06-01`;
+some newest models reject a forced `tool_choice` with HTTP 400 —
+use `.JsonObject` mode there (the error body is preserved in
+`Error.Http`). Gemini notes: unsupported schema keywords
+(`pattern`, `minLength`, `default`, ...) are stripped from
+`responseJsonSchema` by `gemini_schema_json`; local validation
+still enforces them and retries with the exact errors. Truncation
+(Anthropic `max_tokens`, Gemini `MAX_TOKENS`, OpenAI `length`) is
+`Error.Incomplete`; refusals and safety blocks are
+`Error.BadResponse`. No live endpoint has been tested with a real
+key yet — request/response shapes follow the official docs and
+are covered by offline tests; live test reports are open issues.
 
 Transports are Blood services, so they swap cleanly:
 
-- `instructor.Model.OpenAi(config)` — real HTTP via `pkg/http`;
-  provide `http.Client.Host` in `main`
+- `instructor.Model.Http(config)` — real HTTP via `pkg/http`,
+  dispatching on `config.provider`; provide `http.Client.Host` in
+  `main`. `instructor.Model.OpenAi(config)` is the legacy name and
+  behaves identically
+- `instructor.Model.Cached(capacity)` — LRU cache decorator;
+  provide it to the right of the real transport
+  (`provide { http.Client.Host, Model.Http(config.clone()), Model.Cached(128) }`).
+  `instructor.CacheCtrl.stats()` reports hits/misses/size;
+  `clear()` empties it. Only successful replies are cached
 - `instructor.Model.Fake(["{...}", "{...}"])` — scripted replies for
   tests and examples, no network, no API key;
   `Model.FakeFull([Completion { ... }])` scripts usage/finish
@@ -236,12 +299,14 @@ blood run instructor.examples.order.main            # shop order from a messy ch
 blood run instructor.examples.ticket.main           # support-ticket classification into a struct
 blood run instructor.examples.robot.main            # robot command parsing with bounds
 blood run instructor.examples.custom_transport.main # write your own Model layer
+blood run instructor.examples.anthropic.main        # Anthropic preset config (offline fake)
+blood run instructor.examples.gemini.main           # Gemini preset + union/map schemas (offline fake)
 ```
 
 ## Develop
 
 ```sh
-blood test    # 47 tests, fake model only, no network
+blood test    # 80 tests, fake model + HTTP stub only, no network
 blood check
 blood lint
 ```

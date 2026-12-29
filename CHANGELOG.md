@@ -1,5 +1,87 @@
 # Changelog
 
+## 0.4.0 — 2026-12-29
+
+Multi-provider release: Anthropic and Gemini wire protocols, more
+OpenAI-compatible presets, union/map schemas, an LRU cache layer,
+multimodal images, and `extract_many`. All provider shapes follow
+the official API documentation checked 2026-12-29 and are covered
+by offline tests (request-body builders, response parsers, and the
+full transport through `http.Client.Stub`); no live endpoint has
+been called with a real key yet — live test reports are open issues.
+
+### Added
+- `Config.provider` (`Provider.OpenAiCompat` default,
+  `.Anthropic`, `.Gemini`) and `Config.headers`
+  (`Vec<Header>`, applied after provider auth, same-name replaces).
+  `Model.Http(config)` is the transport layer name now;
+  `Model.OpenAi(config)` keeps working and dispatches on
+  `config.provider` too. Pass `config.clone()` to the layer if you
+  also pass the config to `extract` (the layer takes ownership).
+- Anthropic Messages API: `x-api-key` + pinned
+  `anthropic-version: 2023-06-01`, top-level `system`, forced
+  strict tool in `.JsonSchema`/`.Tools` mode (strict dropped when
+  the schema contains a map; non-object roots wrapped in a
+  `{"value": ...}` envelope and unwrapped), `max_tokens` defaults
+  to 4096, text-block JSON fallback, cache tokens counted as
+  prompt tokens, `stop_reason: "max_tokens"` → `Error.Incomplete`,
+  `"refusal"` → `Error.BadResponse`. Some newest models reject a
+  forced `tool_choice` with 400 — use `.JsonObject` mode there.
+- Gemini `generateContent`: `x-goog-api-key`, `systemInstruction`,
+  assistant turns as role `model`, `responseJsonSchema` in every
+  mode except `.MdJson`, with `gemini_schema_json` converting to
+  Gemini's supported keyword subset (unsupported keywords stripped
+  recursively; local validation still enforces them). Thought
+  parts skipped, `MAX_TOKENS` → `Error.Incomplete`, other
+  non-`STOP` finish reasons and `promptFeedback.blockReason` →
+  `Error.BadResponse`.
+- Public builders/parsers for custom layers:
+  `build_anthropic_body`, `parse_anthropic_completion`,
+  `build_gemini_body`, `parse_gemini_completion`,
+  `gemini_schema_json`. Provider error bodies are preserved in
+  `Error.Http`; truncation finish reasons are normalized to
+  `"length"` in `Completion.finish_reason`.
+- OpenAI-compatible presets: `Config.mistral` (preview endpoint),
+  `xai`, `fireworks`, `cerebras`, `sambanova`, `deepinfra`,
+  `perplexity` (no `/v1` suffix), plus `Config.anthropic` and
+  `Config.gemini`.
+- `Schema.union([...])` (`anyOf`; first fitting branch wins,
+  defaults from that branch, failure issue lists every branch) and
+  `Schema.map(value_schema)` (arbitrary string keys, `.length`
+  bounds entry count). Map emits `additionalProperties: <schema>`,
+  which OpenAI strict mode and Anthropic strict tools reject — use
+  `.Tools`/`.JsonObject`/`.MdJson` there; validation is local
+  either way.
+- `Model.Cached(capacity)` LRU decorator layer +
+  `CacheCtrl.stats()`/`clear()`. Key covers provider, model, mode,
+  schema, temperature, max_tokens and all messages/images. Only
+  successful replies are cached; capacity 0 disables storing.
+- Multimodal: `Message.images` (URLs or `data:` URIs) encoded per
+  provider (OpenAI `image_url` parts, Anthropic image blocks,
+  Gemini `inlineData`/`fileData`), plus `extract_image`. Plain
+  text messages encode byte-identically to before.
+- `extract_many(schema, name, prompts, config)` →
+  `Vec<Result<Outcome, Error>>`, sequential, per-item results in
+  input order; one failure does not stop the rest.
+- Examples `anthropic` and `gemini` (offline fake, real presets).
+- Tests: 47 → 80, all offline.
+
+### Changed (breaking, pre-1.0)
+- `Kind` gained `Union` and `Map` variants: exhaustive matches on
+  `Kind` need new arms.
+- `Message` gained `images` (default `[]`), `ChatRequest` gained
+  `provider` (default `.OpenAiCompat`), `Config` gained `provider`
+  and `headers` (defaults preserve old behaviour). Struct literals
+  keep compiling; exhaustive destructuring of `Message` /
+  `ChatRequest` / `Config` does not.
+- `extract` also treats raw `"max_tokens"` / `"MAX_TOKENS"` finish
+  reasons from custom layers as truncation (`Error.Incomplete`).
+
+### Known gaps
+- Live endpoints still untested for every provider (no key used).
+- Streaming partial/iterable extraction not yet (issue #6).
+- `extract_many` is sequential; parallel variant is an open issue.
+
 ## 0.3.1 — 2026-12-29
 
 English examples and repository hardening; no behavior changes.

@@ -1,7 +1,7 @@
 /// Structured extraction for LLM agents: define a schema, call an OpenAI-compatible model, validate the JSON, and re-ask with the exact validation errors until it fits.
 Package {
     name: "instructor"
-    version: "0.3.1"
+    version: "0.4.0"
     caps: [.Stdio, .Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     toolchain: "0.0.26"
     deps: [
