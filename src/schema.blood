@@ -18,10 +18,44 @@ pub struct Schema {
     /// Extra check for string values: return `.Some(message)` to reject.
     /// A stored function cannot capture, so keep it a plain named function.
     pub check: Option<fn(str) -> Option<str>> = .None,
+    /// Extra check for any value, with the validation `Context`:
+    /// return `.Some(message)` to reject. Use it for cross-field rules
+    /// on objects ("end must be after start") and rules that need
+    /// caller-supplied facts. A stored function cannot capture.
+    pub check_value: Option<fn(std.json.Value, Context) -> Option<str>> = .None,
     /// Default value as JSON text, filled in when an object field is
     /// missing. Set it with `.default_str` / `.default_int` /
     /// `.default_bool` / `.default_json`.
     pub default_json: Option<str> = .None,
+}
+
+/// Caller-supplied facts a `check_value` rule can consult, e.g. the
+/// account currency or today's date. Set it on `Config.context` or pass
+/// it to `validate_with_context`. Values are plain strings; parse them
+/// in your check function.
+pub struct Context {
+    pub entries: Vec<ContextEntry> = [],
+}
+
+pub struct ContextEntry {
+    pub name: str,
+    pub value: str,
+}
+
+pub fn Context.empty() -> Context {
+    Context { entries: [] }
+}
+
+pub fn Context.with(move c: Context, name: str, value: str) -> Context {
+    c.entries.push(ContextEntry { name: name.clone(), value: value.clone() })
+    c
+}
+
+pub fn Context.get(c: Context, name: str) -> Option<str> {
+    for i in 0..c.entries.len() {
+        if c.entries[i].name == name { return .Some(c.entries[i].value.clone()) }
+    }
+    .None
 }
 
 pub enum Kind {
@@ -85,28 +119,71 @@ pub fn Schema.describe(move s: Schema, text: str) -> Schema {
 }
 
 /// Inclusive numeric bounds, for `integer` and `number` schemas.
+/// Applied after `.optional()` it refines the inner schema, so
+/// `Schema.optional(Schema.integer()).range(1.0, 5.0)` works as read.
 pub fn Schema.range(move s: Schema, min: f64, max: f64) -> Schema {
-    s.min = .Some(min)
-    s.max = .Some(max)
-    s
+    match s.kind {
+        .Optional { inner } => {
+            s.kind = .Optional { inner: Box.new(inner.get().range(min, max)) }
+            s
+        }
+        _ => {
+            s.min = .Some(min)
+            s.max = .Some(max)
+            s
+        }
+    }
 }
 
 pub fn Schema.pattern(move s: Schema, pattern: str) -> Schema {
-    s.pattern = .Some(pattern.clone())
-    s
+    match s.kind {
+        .Optional { inner } => {
+            s.kind = .Optional { inner: Box.new(inner.get().pattern(pattern)) }
+            s
+        }
+        _ => {
+            s.pattern = .Some(pattern.clone())
+            s
+        }
+    }
 }
 
 /// Length bounds: characters for `string`, items for `array` schemas.
 pub fn Schema.length(move s: Schema, min_len: u64, max_len: u64) -> Schema {
-    s.min_len = .Some(min_len)
-    s.max_len = .Some(max_len)
-    s
+    match s.kind {
+        .Optional { inner } => {
+            s.kind = .Optional { inner: Box.new(inner.get().length(min_len, max_len)) }
+            s
+        }
+        _ => {
+            s.min_len = .Some(min_len)
+            s.max_len = .Some(max_len)
+            s
+        }
+    }
 }
 
 /// Attach a custom string check. Return `.Some(message)` to reject a value;
 /// the message is fed back to the model on retry, so make it instructive.
 pub fn Schema.check_str(move s: Schema, check: fn(str) -> Option<str>) -> Schema {
-    s.check = .Some(check)
+    match s.kind {
+        .Optional { inner } => {
+            s.kind = .Optional { inner: Box.new(inner.get().check_str(check)) }
+            s
+        }
+        _ => {
+            s.check = .Some(check)
+            s
+        }
+    }
+}
+
+/// Attach a custom check for the whole value, with `Context`. This is
+/// the cross-field rule hook: attach it to an object schema and inspect
+/// several fields at once. `.Some(message)` rejects; the message is fed
+/// back to the model on retry.
+pub fn Schema.check_value(move s: Schema, check: fn(std.json.Value, Context) -> Option<str>) -> Schema {
+    s.check_value = .Some(check)
     s
 }
 
@@ -136,14 +213,141 @@ pub fn Schema.default_bool(move s: Schema, value: bool) -> Schema {
 }
 
 /// A string that looks like an email address (`name@host.tld`).
-/// Shape check only; it does not prove the mailbox exists.
+/// Shape check only; it does not prove the mailbox exists. Rejects
+/// empty labels (`a@..c`), leading/trailing dots and hyphen-edged
+/// domain labels.
 pub fn Schema.email() -> Schema {
-    Schema.string().pattern("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").describe("Email address")
+    Schema.string()
+        .pattern("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
+        .check_str(check_email)
+        .describe("Email address")
 }
 
 /// A string that is an `http://` or `https://` URL with a host.
+/// Scheme is case-insensitive; `localhost` is allowed; URLs carrying
+/// credentials (`https://user:pass@host`) are rejected.
 pub fn Schema.url() -> Schema {
-    Schema.string().pattern("^https?://[^\\s/]+\\.[^\\s/]+(/\\S*)?$").describe("URL")
+    Schema.string()
+        .pattern("^[Hh][Tt][Tt][Pp][Ss]?://\\S+$")
+        .check_str(check_url)
+        .describe("URL")
+}
+
+/// A canonical UUID (`8-4-4-4-12` hex groups, either case).
+pub fn Schema.uuid() -> Schema {
+    Schema.string()
+        .pattern("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+        .describe("UUID")
+}
+
+/// A URL slug: lowercase letters, digits and single hyphens,
+/// not starting or ending with a hyphen (`my-post-2`).
+pub fn Schema.slug() -> Schema {
+    Schema.string()
+        .pattern("^[a-z0-9]+(-[a-z0-9]+)*$")
+        .describe("URL slug")
+}
+
+/// A semantic version `MAJOR.MINOR.PATCH` with optional `-prerelease`
+/// and `+build` parts, no leading zeroes in the numeric core.
+pub fn Schema.semver() -> Schema {
+    Schema.string()
+        .pattern("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$")
+        .check_str(check_semver)
+        .describe("Semantic version")
+}
+
+fn check_semver(text: str) -> Option<str> {
+    if text.contains("..") { return .Some("semantic version \"$text\" has an empty part") }
+    if text.ends_with("-") || text.ends_with("+") || text.ends_with(".") {
+        return .Some("semantic version \"$text\" ends with a separator")
+    }
+    .None
+}
+
+fn is_label(text: str) -> bool {
+    if text.len() == 0 || text.len() > 63 { return false }
+    if text.starts_with("-") || text.ends_with("-") { return false }
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45
+        if !ok { return false }
+    }
+    true
+}
+
+fn check_email(text: str) -> Option<str> {
+    let parts = text.split("@")
+    if parts.len() != 2 { return .Some("expected an email address, got \"$text\"") }
+    let local = parts[0].clone()
+    let domain = parts[1].clone()
+    if local.len() == 0 || local.starts_with(".") || local.ends_with(".") || local.contains("..") {
+        return .Some("email local part is malformed in \"$text\"")
+    }
+    let labels = domain.split(".")
+    if labels.len() < 2 { return .Some("email domain needs a dot in \"$text\"") }
+    for i in 0..labels.len() {
+        if !is_label(labels[i]) { return .Some("email domain label is malformed in \"$text\"") }
+    }
+    let tld = labels[labels.len() - 1].clone()
+    if tld.len() < 2 { return .Some("email top-level domain is too short in \"$text\"") }
+    let bytes = std.bytes.of_str(tld)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122)) {
+            return .Some("email top-level domain must be letters in \"$text\"")
+        }
+    }
+    .None
+}
+
+fn lower_ascii(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    match try out.to_str() {
+        .Ok(lowered) => lowered,
+        .Err(_) => text.clone(),
+    }
+}
+
+fn check_url(text: str) -> Option<str> {
+    let lowered = lower_ascii(text)
+    let rest = if lowered.starts_with("https://") {
+        text[8..text.len()].clone()
+    } else if lowered.starts_with("http://") {
+        text[7..text.len()].clone()
+    } else {
+        return .Some("URL must start with http:// or https://, got \"$text\"")
+    }
+    if rest.len() == 0 { return .Some("URL has no host: \"$text\"") }
+    // Authority ends at the first /, ? or #.
+    let authority = rest.clone()
+    for sep in ["/", "?", "#"] {
+        let pieces = authority.split(sep)
+        authority = pieces[0].clone()
+    }
+    if authority.contains("@") {
+        return .Some("URL must not contain credentials: \"$text\"")
+    }
+    let host = authority.clone()
+    if host.contains(":") {
+        let pieces = host.split(":")
+        if pieces.len() != 2 { return .Some("URL port is malformed: \"$text\"") }
+        host = pieces[0].clone()
+        if parse_u64(pieces[1]) is .None { return .Some("URL port must be a number: \"$text\"") }
+    }
+    if lower_ascii(host) == "localhost" { return .None }
+    let labels = host.split(".")
+    if labels.len() < 2 { return .Some("URL host needs a dot or be localhost: \"$text\"") }
+    for i in 0..labels.len() {
+        if !is_label(labels[i]) { return .Some("URL host label is malformed: \"$text\"") }
+    }
+    .None
 }
 
 /// A calendar date as `YYYY-MM-DD`, with real month/day ranges.
@@ -155,15 +359,26 @@ pub fn Schema.date() -> Schema {
 }
 
 fn check_date(text: str) -> Option<str> {
-    // Pattern already pinned the shape; here we check the ranges.
+    // Pattern already pinned the shape; here we check the real calendar:
+    // month lengths and leap years, so 2026-02-30 never validates.
     let parts = text.split("-")
     if parts.len() != 3 { return .Some("expected a date as YYYY-MM-DD, got \"$text\"") }
-    let month = parse_u64(parts[1])
-    let day = parse_u64(parts[2])
-    match (month, day) {
-        (.Some(m), .Some(d)) => {
-            if m < 1 || m > 12 { return .Some("month must be 01-12 in date \"$text\"") }
-            if d < 1 || d > 31 { return .Some("day must be 01-31 in date \"$text\"") }
+    match (parse_u64(parts[0]), parse_u64(parts[1]), parse_u64(parts[2])) {
+        (.Some(year), .Some(month), .Some(day)) => {
+            if year < 1 { return .Some("year must be 0001 or later in date \"$text\"") }
+            if month < 1 || month > 12 { return .Some("month must be 01-12 in date \"$text\"") }
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+            let month_days = match month {
+                2 => if leap { 29 } else { 28 },
+                4 => 30,
+                6 => 30,
+                9 => 30,
+                11 => 30,
+                _ => 31,
+            }
+            if day < 1 || day > month_days {
+                return .Some("day must be 01-$month_days for that month in date \"$text\"")
+            }
             .None
         }
         _ => .Some("expected a date as YYYY-MM-DD, got \"$text\""),
@@ -258,8 +473,11 @@ fn schema_json(s: Schema) -> str {
             out = o
             first = f
             let list = "["
+            let emitted: Vec<str> = []
             for i in 0..values.len() {
-                if i > 0 { list.push(",") }
+                if emitted.contains(values[i]) { continue }
+                if emitted.len() > 0 { list.push(",") }
+                emitted.push(values[i].clone())
                 list.push(quoted(values[i]))
             }
             list.push("]")
@@ -332,9 +550,14 @@ fn schema_json(s: Schema) -> str {
         first = f
     }
     if s.default_json is .Some(default) {
-        let (o, f) = add(out, first, "\"default\":$default")
-        out = o
-        first = f
+        // Never embed unparseable default text: it would corrupt the
+        // whole schema document. `schema_errors` reports it instead.
+        let parsed = try std.json.Value.parse(default)
+        if parsed is .Ok(_) {
+            let (o, f) = add(out, first, "\"default\":$default")
+            out = o
+            first = f
+        }
     }
     out.push("}")
     out

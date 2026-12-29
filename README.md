@@ -3,7 +3,7 @@
 [![CI](https://github.com/Zul-Qarnain/blood-instructor/actions/workflows/ci.yml/badge.svg)](https://github.com/Zul-Qarnain/blood-instructor/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Blood 0.0.26](https://img.shields.io/badge/Blood-0.0.26-red.svg)](https://github.com/anomalyco/blood)
-[![Tests](https://img.shields.io/badge/tests-25%20offline-brightgreen.svg)](#develop)
+[![Tests](https://img.shields.io/badge/tests-47%20offline-brightgreen.svg)](#develop)
 [![blood.supply](https://img.shields.io/badge/blood.supply-zul--qarnain%2Finstructor-red.svg)](https://blood.supply/registry/#/zul-qarnain/instructor)
 
 **Structured extraction for LLM agents in [Blood](https://github.com/anomalyco/blood).**
@@ -49,12 +49,33 @@ library; this is an original implementation for Blood, no code copied.
 - **Defaults** — `.default_str("cash")`, `.default_int(1)`,
   `.default_bool(false)` fill fields the model omits
 - **Presets** — `Schema.email()`, `Schema.url()`, `Schema.date()`
-  (real month/day ranges), plus `.pattern`, `.range`, `.length`
-  (characters, not bytes), `.check_str(fn)` for custom rules
-- **Strict structured outputs** — sends `response_format: json_schema`
-  with `strict: true` (optional fields emitted required-but-nullable,
-  as strict mode demands), or `.JsonObject` mode for endpoints without
-  structured-output support
+  (real calendar: leap years, month lengths), `Schema.uuid()`,
+  `Schema.slug()`, `Schema.semver()`, plus `.pattern`, `.range`,
+  `.length` (characters, not bytes), `.check_str(fn)` for custom
+  string rules and `.check_value(fn)` for cross-field rules with a
+  caller `Context` ("end must be after start")
+- **Fail-fast schema checking** — `schema_errors(schema)` catches
+  inverted ranges, duplicate fields/enum values, wrong-kind
+  constraints, bad regexes and defaults that don't fit their own
+  schema; `extract` raises `Error.Schema` before any model call, so
+  a broken schema never burns tokens. Defaults are validated and
+  the filled value is re-validated: `extract` never returns data
+  that violates your schema
+- **Four enforcement modes** — `.JsonSchema` (strict
+  `response_format`, optional fields required-but-nullable as strict
+  mode demands), `.Tools` (forced tool/function call), `.JsonObject`
+  (schema in the prompt), `.MdJson` (markdown fence, no
+  `response_format`) for endpoints with different support
+- **Usage, budget, hooks** — `Outcome.usage` sums tokens across
+  retries; `Config.token_budget` fails with `Error.Budget`;
+  `finish_reason: "length"` fails with `Error.Incomplete` instead of
+  retrying truncated JSON; `Config.on_event` hooks report
+  attempt/validation/retry/success; transport failures (429/5xx,
+  network) retry with exponential backoff via `Config.retry`
+- **Provider presets** — `Config.openai/groq/openrouter/together/
+  deepseek(model, key)` fill in OpenAI-compatible base URLs
+- **List extraction** — `extract_list` / `extract_list_typed<T>`
+  pull a list of schema-fitting items
 - **Forgiving reply parsing** — code fences and prose around the JSON
   are stripped; content-parts response shapes are understood
 - **Typed results** — decode straight into your `@derive(std.Json)`
@@ -62,12 +83,12 @@ library; this is an original implementation for Blood, no code copied.
 - **Swappable transports** — transports are Blood services:
   `Model.OpenAi` for real endpoints, `Model.Fake` for offline tests,
   or your own layer (see the custom-transport example)
-- **No network in tests** — 25 tests, fake model only, no API key
+- **No network in tests** — 47 tests, fake model only, no API key
 
 ## Install
 
 Listed on the [blood.supply registry](https://blood.supply/registry/#/zul-qarnain/instructor)
-as `zul-qarnain/instructor` v0.2.0. The registry's pinned install
+as `zul-qarnain/instructor` v0.3.0. The registry's pinned install
 command:
 
 ```sh
@@ -77,7 +98,7 @@ blood pkg add github:Zul-Qarnain/blood-instructor@6d3b90c921ca46d998e1a356f9b4f7
 Or install by tag directly from Git:
 
 ```sh
-blood pkg add github:Zul-Qarnain/blood-instructor@v0.2.0 --name instructor
+blood pkg add github:Zul-Qarnain/blood-instructor@v0.3.0 --name instructor
 ```
 
 `blood pkg add` prints the capability lines this package needs (it
@@ -145,11 +166,13 @@ Schemas (`instructor.Schema`):
   `enumeration(["a", "b"])`, `array(item_schema)`,
   `object([Field.req(name, schema), Field.opt(name, schema)])`,
   `optional(schema)` (also allows JSON `null`),
-  presets `email()`, `url()`, `date()`
+  presets `email()`, `url()`, `date()`, `uuid()`, `slug()`, `semver()`
 - Refinements: `.describe(text)`, `.range(min, max)` (numbers),
   `.pattern(regex)` (strings), `.length(min, max)` (string characters /
   array items), `.check_str(fn)` — a plain function returning
-  `.Some(message)` to reject
+  `.Some(message)` to reject; `.check_value(fn)` — whole-value /
+  cross-field rule receiving `(value, Context)`. Refinements after
+  `optional(...)` apply to the inner schema
 - Defaults: `.default_str(v)`, `.default_int(v)`, `.default_bool(v)`,
   `.default_json(json_text)` — filled in when the field is missing
 - `schema.to_json_schema()` — the JSON Schema text sent to the model
@@ -157,7 +180,12 @@ Schemas (`instructor.Schema`):
 Extraction:
 
 - `extract(schema, name, prompt, config) -> Outcome` — validated
-  `std.json.Value`, JSON text (defaults filled), attempt count
+  `std.json.Value`, JSON text (defaults filled), attempt count,
+  cumulative `usage`, `finish_reason`
+- `extract_list(item_schema, name, prompt, config)` /
+  `extract_list_typed<T>(...)` — a list of fitting items
+- `schema_errors(schema)` — schema mistakes, checked before any
+  model call
 - `extract_messages(schema, name, messages, config)` — full message list
 - `extract_typed<T: std.Json>(schema, name, prompt, config) -> T` —
   decode into your own `@derive(std.Json)` struct
@@ -183,13 +211,18 @@ Transports are Blood services, so they swap cleanly:
 - `instructor.Model.OpenAi(config)` — real HTTP via `pkg/http`;
   provide `http.Client.Host` in `main`
 - `instructor.Model.Fake(["{...}", "{...}"])` — scripted replies for
-  tests and examples, no network, no API key. `instructor.FakeCtrl`
-  reports `calls()`, `prompts()` and `requests()` it saw
+  tests and examples, no network, no API key;
+  `Model.FakeFull([Completion { ... }])` scripts usage/finish
+  reasons too. `instructor.FakeCtrl` reports `calls()`, `prompts()`
+  and `requests()` it saw. Custom layers return
+  `instructor.Completion` (`Completion.text_only(text)` shortcut)
 - Your own layer — see `examples/custom_transport.blood`
 
 Errors are one typed enum, `instructor.Error`: `Transport`, `Http`
 (status + body), `BadResponse`, `Validation` (issues + attempts +
-last text).
+last raw text), `Schema` (broken schema, raised before any model
+call), `Budget` (token budget exceeded), `Incomplete` (reply cut
+off at `max_tokens`).
 
 ## Examples
 
@@ -205,7 +238,7 @@ blood run instructor.examples.custom_transport.main # write your own Model layer
 ## Develop
 
 ```sh
-blood test    # 25 tests, fake model only, no network
+blood test    # 47 tests, fake model only, no network
 blood check
 blood lint
 ```

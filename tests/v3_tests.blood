@@ -1,0 +1,409 @@
+namespace instructor.tests
+
+fn cfg3() -> instructor.Config {
+    instructor.Config { model: "fake-model", max_retries: 2 }
+}
+
+test "invalid defaults are schema errors and fail before any model call" {
+    let bad_enum = instructor.Schema.object([
+        instructor.Field.req("payment", instructor.Schema.enumeration(["cash", "card"]).default_str("cheque")),
+    ])
+    assert instructor.schema_errors(bad_enum).len() == 1
+    assert instructor.validate_text(bad_enum, "{}").len() >= 1
+    let bad_json = instructor.Schema.object([
+        instructor.Field.req("qty", instructor.Schema.integer().default_json("{oops")),
+    ])
+    assert instructor.issues_text(instructor.schema_errors(bad_json)).contains("default is not valid JSON")
+    // to_json_schema must stay parseable even with a broken default.
+    let schema_text = bad_json.to_json_schema()
+    let parsed = try std.json.Value.parse(schema_text)
+    assert parsed is .Ok(_)
+    provide { instructor.Model.Fake(["{}"]) } {
+        let result = try instructor.extract(bad_enum, "order", "hi", cfg3())
+        match result {
+            .Ok(_) => assert false,
+            .Err(err) => match err {
+                .Schema { .. } => assert true,
+                _ => assert false,
+            },
+        }
+        assert instructor.FakeCtrl.calls() == 0
+    }
+}
+
+test "nested defaults inside a default object are applied" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("address", instructor.Schema.object([
+            instructor.Field.req("city", instructor.Schema.string()),
+            instructor.Field.req("country", instructor.Schema.string().default_str("Bangladesh")),
+        ]).default_json("{\"city\":\"Dhaka\"}")),
+    ])
+    assert instructor.schema_errors(schema).len() == 0
+    provide { instructor.Model.Fake(["{}"]) } {
+        let outcome = instructor.extract(schema, "order", "hi", cfg3())?
+        assert outcome.text.contains("\"city\":\"Dhaka\"")
+        assert outcome.text.contains("\"country\":\"Bangladesh\"")
+    }
+}
+
+test "date preset rejects impossible calendar dates" {
+    let schema = instructor.Schema.date()
+    assert instructor.validate_text(schema, "\"2024-02-29\"").len() == 0
+    assert instructor.validate_text(schema, "\"2000-02-29\"").len() == 0
+    assert instructor.validate_text(schema, "\"2026-02-29\"").len() == 1
+    assert instructor.validate_text(schema, "\"2026-02-30\"").len() == 1
+    assert instructor.validate_text(schema, "\"2026-04-31\"").len() == 1
+    assert instructor.validate_text(schema, "\"1900-02-29\"").len() == 1
+    assert instructor.validate_text(schema, "\"0000-01-01\"").len() == 1
+    assert instructor.validate_text(schema, "\"2026-12-31\"").len() == 0
+}
+
+test "schema errors fail fast: wrong kind, duplicates, bad regex" {
+    let wrong_kind = instructor.Schema.string().range(1.0, 5.0)
+    assert instructor.issues_text(instructor.schema_errors(wrong_kind)).contains("range bounds only apply")
+    let dup_fields = instructor.Schema.object([
+        instructor.Field.req("name", instructor.Schema.string()),
+        instructor.Field.req("name", instructor.Schema.integer()),
+    ])
+    assert instructor.issues_text(instructor.schema_errors(dup_fields)).contains("declared twice")
+    let dup_enum = instructor.Schema.enumeration(["open", "open"])
+    assert instructor.issues_text(instructor.schema_errors(dup_enum)).contains("duplicated")
+    let bad_regex = instructor.Schema.string().pattern("([")
+    assert instructor.issues_text(instructor.schema_errors(bad_regex)).contains("not a valid regular expression")
+    provide { instructor.Model.Fake(["\"x\""]) } {
+        let result = try instructor.extract(bad_regex, "s", "hi", cfg3())
+        match result {
+            .Ok(_) => assert false,
+            .Err(err) => match err {
+                .Schema { .. } => assert true,
+                _ => assert false,
+            },
+        }
+        assert instructor.FakeCtrl.calls() == 0
+    }
+}
+
+test "constraints after optional refine the inner schema" {
+    let schema = instructor.Schema.object([
+        instructor.Field.opt("qty", instructor.Schema.optional(instructor.Schema.integer()).range(1.0, 5.0)),
+        instructor.Field.opt("code", instructor.Schema.optional(instructor.Schema.string()).pattern("^[A-Z]+$")),
+    ])
+    assert instructor.schema_errors(schema).len() == 0
+    assert instructor.validate_text(schema, "{\"qty\":9}").len() == 1
+    assert instructor.validate_text(schema, "{\"qty\":3,\"code\":\"ABC\"}").len() == 0
+    assert instructor.validate_text(schema, "{\"code\":\"abc\"}").len() == 1
+    assert instructor.validate_text(schema, "{\"qty\":null,\"code\":null}").len() == 0
+}
+
+test "optional field sent null gets its default" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("product", instructor.Schema.string()),
+        instructor.Field.opt("payment", instructor.Schema.enumeration(["cash", "card"]).default_str("cash")),
+    ])
+    provide { instructor.Model.Fake(["{\"product\":\"kurti\",\"payment\":null}"]) } {
+        let outcome = instructor.extract(schema, "order", "hi", cfg3())?
+        assert outcome.text.contains("\"payment\":\"cash\"")
+    }
+}
+
+test "email and url presets are strict but fair" {
+    let email = instructor.Schema.email()
+    assert instructor.validate_text(email, "\"rahim@example.com\"").len() == 0
+    assert instructor.validate_text(email, "\"a@..c\"").len() == 1
+    assert instructor.validate_text(email, "\"a@example..com\"").len() == 1
+    assert instructor.validate_text(email, "\".a@example.com\"").len() == 1
+    assert instructor.validate_text(email, "\"a@-example.com\"").len() == 1
+    assert instructor.validate_text(email, "\"a@example.c\"").len() == 1
+    let url = instructor.Schema.url()
+    assert instructor.validate_text(url, "\"https://example.com/shop\"").len() == 0
+    assert instructor.validate_text(url, "\"HTTPS://EXAMPLE.COM\"").len() == 0
+    assert instructor.validate_text(url, "\"http://localhost:8080/x\"").len() == 0
+    assert instructor.validate_text(url, "\"https://example..com\"").len() == 1
+    assert instructor.validate_text(url, "\"https://user:pass@example.com\"").len() == 1
+    assert instructor.validate_text(url, "\"https://example\"").len() == 1
+}
+
+test "uuid slug semver presets" {
+    assert instructor.validate_text(instructor.Schema.uuid(), "\"550e8400-e29b-41d4-a716-446655440000\"").len() == 0
+    assert instructor.validate_text(instructor.Schema.uuid(), "\"not-a-uuid\"").len() == 1
+    assert instructor.validate_text(instructor.Schema.slug(), "\"my-post-2\"").len() == 0
+    assert instructor.validate_text(instructor.Schema.slug(), "\"-my-post\"").len() == 1
+    assert instructor.validate_text(instructor.Schema.slug(), "\"my--post\"").len() == 1
+    assert instructor.validate_text(instructor.Schema.semver(), "\"1.2.3\"").len() == 0
+    assert instructor.validate_text(instructor.Schema.semver(), "\"0.3.0-beta.1+build5\"").len() == 0
+    assert instructor.validate_text(instructor.Schema.semver(), "\"01.2.3\"").len() == 1
+    assert instructor.validate_text(instructor.Schema.semver(), "\"1.2\"").len() == 1
+}
+
+test "strip_fences keeps scalars and string braces intact" {
+    assert instructor.strip_fences("\"a {b} c\"") == "\"a {b} c\""
+    assert instructor.strip_fences("the answer is 42.") == "42"
+    assert instructor.strip_fences("Sure: true!") == "true"
+    assert instructor.strip_fences("note {draft} then {\"a\":1} done") == "{\"a\":1}"
+    assert instructor.strip_fences("{\"note\":\"} not the end\",\"a\":1} trailing") == "{\"note\":\"} not the end\",\"a\":1}"
+    assert instructor.strip_fences("রহিম বললেন {\"name\":\"রহিম\"} ধন্যবাদ") == "{\"name\":\"রহিম\"}"
+    assert instructor.strip_fences("```\n42\n```") == "42"
+}
+
+test "duplicate keys and out-of-range numbers are issues" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("qty", instructor.Schema.integer()),
+    ])
+    let dup = instructor.validate_text(schema, "{\"qty\":1,\"qty\":2}")
+    assert instructor.issues_text(dup).contains("duplicate field")
+    let num = instructor.Schema.object([
+        instructor.Field.req("price", instructor.Schema.number()),
+    ])
+    assert instructor.validate_text(num, "{\"price\":1e400}").len() == 1
+    assert instructor.validate_text(num, "{\"price\":9007199254740993}").len() == 0
+    assert instructor.validate_text(schema, "{\"qty\":9007199254740993}").len() == 0
+    assert instructor.validate_text(num, "{\"price\":NaN}").len() == 1
+    assert instructor.validate_text(num, "{\"price\":Infinity}").len() == 1
+}
+
+test "issue echoes are bounded" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("code", instructor.Schema.string().pattern("^[A-Z]+$")),
+    ])
+    let long = ""
+    for _i in 0..500 { long.push("x") }
+    let issues = instructor.validate_text(schema, "{\"code\":\"$long\"}")
+    assert issues.len() == 1
+    assert issues[0].message.len() < 200
+}
+
+fn check_end_after_start(value: std.json.Value, context: instructor.Context) -> Option<str> {
+    let _ = context.get("timezone")
+    if value.get_view("start") is .Some(start) {
+        if value.get_view("end") is .Some(end) {
+            if start.as_str() is .Some(s) {
+                if end.as_str() is .Some(e) {
+                    if e <= s { return .Some("end must be after start") }
+                }
+            }
+        }
+    }
+    .None
+}
+
+test "cross-field check_value with context retries" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("start", instructor.Schema.date()),
+        instructor.Field.req("end", instructor.Schema.date()),
+    ]).check_value(check_end_after_start)
+    let cfg = instructor.Config {
+        model: "fake-model",
+        max_retries: 2,
+        context: instructor.Context.empty().with("timezone", "Asia/Dhaka"),
+    }
+    provide { instructor.Model.Fake([
+        "{\"start\":\"2026-12-10\",\"end\":\"2026-12-01\"}",
+        "{\"start\":\"2026-12-10\",\"end\":\"2026-12-20\"}",
+    ]) } {
+        let outcome = instructor.extract(schema, "trip", "trip", cfg)?
+        assert outcome.attempts == 2
+        assert instructor.FakeCtrl.prompts()[1].contains("end must be after start")
+    }
+}
+
+test "usage accumulates across retries and budget stops" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+    ])
+    let usage = instructor.Usage { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+    provide { instructor.Model.FakeFull([
+        instructor.Completion { text: "{\"status\":\"pending\"}", usage: usage, finish_reason: "stop" },
+        instructor.Completion { text: "{\"status\":\"open\"}", usage: usage, finish_reason: "stop" },
+    ]) } {
+        let outcome = instructor.extract(schema, "ticket", "hi", cfg3())?
+        assert outcome.usage.total_tokens == 30
+        assert outcome.finish_reason == "stop"
+    }
+    let cfg = instructor.Config { model: "fake-model", max_retries: 5, token_budget: .Some(20) }
+    provide { instructor.Model.FakeFull([
+        instructor.Completion { text: "{\"status\":\"pending\"}", usage: usage },
+        instructor.Completion { text: "{\"status\":\"pending\"}", usage: usage },
+        instructor.Completion { text: "{\"status\":\"open\"}", usage: usage },
+    ]) } {
+        let result = try instructor.extract(schema, "ticket", "hi", cfg)
+        match result {
+            .Ok(_) => assert false,
+            .Err(err) => match err {
+                .Budget { budget, attempts, .. } => {
+                    assert budget == 20
+                    assert attempts == 2
+                }
+                _ => assert false,
+            },
+        }
+    }
+}
+
+test "finish_reason length is incomplete, not a validation retry" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+    ])
+    provide { instructor.Model.FakeFull([
+        instructor.Completion { text: "{\"status\":\"op", finish_reason: "length" },
+    ]) } {
+        let result = try instructor.extract(schema, "ticket", "hi", cfg3())
+        match result {
+            .Ok(_) => assert false,
+            .Err(err) => match err {
+                .Incomplete { attempts, .. } => assert attempts == 1,
+                _ => assert false,
+            },
+        }
+    }
+}
+
+test "tools and md_json modes shape the request body" {
+    let base = instructor.ChatRequest {
+        model: "m",
+        messages: [instructor.Message { role: "user", content: "hi" }],
+        schema_name: "ticket",
+        schema_json: "{\"type\":\"object\"}",
+        mode: .Tools,
+    }
+    let tools_body = instructor.build_request_body(base)
+    assert tools_body.contains("\"tools\"")
+    assert tools_body.contains("\"tool_choice\"")
+    assert !tools_body.contains("response_format")
+    let md = instructor.ChatRequest {
+        model: "m",
+        messages: [instructor.Message { role: "user", content: "hi" }],
+        schema_name: "ticket",
+        schema_json: "{}",
+        mode: .MdJson,
+    }
+    let md_body = instructor.build_request_body(md)
+    assert !md_body.contains("response_format")
+    assert !md_body.contains("\"tools\"")
+    // Tool-call arguments and usage parse back out.
+    let completion = instructor.parse_completion("{\"choices\":[{\"finish_reason\":\"tool_calls\",\"message\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"status\\\":\\\"open\\\"}\"}}]}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}")?
+    assert completion.text == "{\"status\":\"open\"}"
+    assert completion.usage.total_tokens == 5
+    assert completion.finish_reason == "tool_calls"
+}
+
+test "provider presets set base urls" {
+    assert instructor.Config.openai("m", "k").base_url == "https://api.openai.com/v1"
+    assert instructor.Config.groq("m", "k").base_url == "https://api.groq.com/openai/v1"
+    assert instructor.Config.openrouter("m", "k").base_url == "https://openrouter.ai/api/v1"
+    assert instructor.Config.together("m", "k").base_url == "https://api.together.xyz/v1"
+    assert instructor.Config.deepseek("m", "k").base_url == "https://api.deepseek.com/v1"
+}
+
+test "extract_list returns items with defaults" {
+    let item = instructor.Schema.object([
+        instructor.Field.req("name", instructor.Schema.string()),
+        instructor.Field.req("qty", instructor.Schema.integer().default_int(1)),
+    ])
+    provide { instructor.Model.Fake(["{\"items\":[{\"name\":\"kurti\"},{\"name\":\"saree\",\"qty\":3}]}"]) } {
+        let items = instructor.extract_list(item, "items", "list", cfg3())?
+        assert items.len() == 2
+        assert std.json.encode(items[0].clone()).contains("\"qty\":1")
+    }
+}
+
+@derive(std.Json, std.Eq, std.Show)
+struct LineItem {
+    name: str,
+    qty: u64,
+}
+
+test "extract_list_typed decodes items" {
+    let item = instructor.Schema.object([
+        instructor.Field.req("name", instructor.Schema.string()),
+        instructor.Field.req("qty", instructor.Schema.integer().default_int(1)),
+    ])
+    provide { instructor.Model.Fake(["{\"items\":[{\"name\":\"kurti\"}]}"]) } {
+        let items = instructor.extract_list_typed<LineItem>(item, "items", "list", cfg3())?
+        assert items.len() == 1
+        assert items[0] == LineItem { name: "kurti", qty: 1 }
+    }
+}
+
+test "content parts: empty is a reply, refusal is bad response, non-text ignored" {
+    let empty = instructor.parse_completion("{\"choices\":[{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"\"}]}}]}")?
+    assert empty.text == ""
+    let mixed = instructor.parse_completion("{\"choices\":[{\"message\":{\"content\":[{\"type\":\"image\",\"text\":\"NOPE\"},{\"type\":\"text\",\"text\":\"{}\"}]}}]}")?
+    assert mixed.text == "{}"
+    let refused = try instructor.parse_completion("{\"choices\":[{\"message\":{\"refusal\":\"I cannot help\",\"content\":null}}]}")
+    match refused {
+        .Ok(_) => assert false,
+        .Err(err) => match err {
+            .BadResponse { message } => assert message.contains("refused"),
+            _ => assert false,
+        },
+    }
+}
+
+test "backoff delay grows and caps" {
+    let policy = instructor.RetryPolicy { transport_retries: 5, base_delay_ms: 100, max_delay_ms: 1000 }
+    let d1 = instructor.backoff_delay_ms(policy, 1)
+    let d2 = instructor.backoff_delay_ms(policy, 2)
+    let d9 = instructor.backoff_delay_ms(policy, 9)
+    assert d1 >= 100 && d1 < 200
+    assert d2 > d1
+    assert d9 >= 1000 && d9 <= 1100
+}
+
+pub layer FlakyOnce: instructor.Model {
+    let state: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+
+    fn complete(req: instructor.ChatRequest) -> instructor.Completion fails { instructor.Error } {
+        let _ = req.model.clone()
+        let n = std.sync.Shared.with_mutex(state, { mut s =>
+            s += 1
+            s
+        })
+        if n == 1 {
+            fail instructor.Error.Http { status: 503, body: "busy" }
+        }
+        instructor.Completion.text_only("{\"status\":\"open\"}")
+    }
+}
+
+fn record_event(event: instructor.HookEvent) {
+    let _ = event
+}
+
+test "transport retry recovers from http 503" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+    ])
+    let cfg = instructor.Config {
+        model: "fake-model",
+        retry: instructor.RetryPolicy { transport_retries: 2, base_delay_ms: 1, max_delay_ms: 2 },
+        on_event: .Some(record_event),
+    }
+    provide { FlakyOnce } {
+        let outcome = instructor.extract(schema, "ticket", "hi", cfg)?
+        assert outcome.attempts == 1
+        assert outcome.text.contains("\"open\"")
+    }
+}
+
+test "retry history stays bounded and last_text is raw" {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+    ])
+    let cfg = instructor.Config { model: "fake-model", max_retries: 5 }
+    provide { instructor.Model.Fake(["nope", "nope", "nope", "nope", "nope", "```json\n{}\n```"]) } {
+        let result = try instructor.extract(schema, "ticket", "hi", cfg)
+        match result {
+            .Ok(_) => assert false,
+            .Err(err) => match err {
+                .Validation { attempts, last_text, .. } => {
+                    assert attempts == 6
+                    assert last_text.contains("```")
+                }
+                _ => assert false,
+            },
+        }
+        let requests = instructor.FakeCtrl.requests()
+        // system + user + last assistant + correction, however long it ran.
+        assert requests[5].messages.len() == 4
+    }
+}

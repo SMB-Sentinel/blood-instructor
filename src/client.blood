@@ -2,12 +2,84 @@ namespace instructor
 
 /// How the schema is enforced by the endpoint.
 /// `JsonSchema` uses OpenAI-style `response_format` with `strict: true`.
-/// `JsonObject` only asks for a JSON object and puts the schema in the
-/// prompt; use it for endpoints without structured-output support.
+/// `Tools` sends the schema as a function/tool definition and forces
+/// that tool call — the mode many OpenAI-compatible providers support
+/// best. `JsonObject` only asks for a JSON object and puts the schema
+/// in the prompt. `MdJson` asks for a markdown ```json fence and sends
+/// no `response_format` at all, for endpoints that reject both.
 @derive(Copy, std.Eq, std.Show)
 pub enum Mode {
     JsonSchema,
+    Tools,
     JsonObject,
+    MdJson,
+}
+
+/// Token counts reported by the endpoint, summed across every attempt
+/// (including validation retries) in `Outcome.usage`.
+@derive(Copy, std.Eq, std.Show, std.Json)
+pub struct Usage {
+    pub prompt_tokens: u64 = 0,
+    pub completion_tokens: u64 = 0,
+    pub total_tokens: u64 = 0,
+}
+
+pub fn Usage.add(move a: Usage, b: Usage) -> Usage {
+    Usage {
+        prompt_tokens: a.prompt_tokens + b.prompt_tokens,
+        completion_tokens: a.completion_tokens + b.completion_tokens,
+        total_tokens: a.total_tokens + b.total_tokens,
+    }
+}
+
+/// One model reply: text plus the endpoint's usage/finish metadata.
+/// Custom `Model` layers return this; `Completion.text_only` is the
+/// shortcut when a transport has no metadata.
+pub struct Completion {
+    pub text: str,
+    pub usage: Usage = Usage {},
+    pub finish_reason: str = "",
+}
+
+pub fn Completion.text_only(text: str) -> Completion {
+    Completion { text: text.clone() }
+}
+
+/// Transport-failure retry policy (network errors, HTTP 429/5xx).
+/// Validation retries are separate (`Config.max_retries`).
+/// Delays grow exponentially: `base_delay_ms * 2^retry`, capped at
+/// `max_delay_ms`, with deterministic jitter. The delay is reported
+/// through the `TransportRetry` hook event; if `Config.sleep_ms` is
+/// set it is called with the delay (Blood has no ambient sleep
+/// service, so waiting is the caller's choice).
+@derive(Copy, std.Eq, std.Show)
+pub struct RetryPolicy {
+    pub transport_retries: u64 = 0,
+    pub base_delay_ms: u64 = 250,
+    pub max_delay_ms: u64 = 8000,
+}
+
+/// Delay before transport retry number `retry` (1-based).
+pub fn backoff_delay_ms(policy: RetryPolicy, retry: u64) -> u64 {
+    let delay = policy.base_delay_ms
+    let n: u64 = 1
+    while n < retry && delay < policy.max_delay_ms {
+        delay = delay * 2
+        n += 1
+    }
+    if delay > policy.max_delay_ms { delay = policy.max_delay_ms }
+    // Deterministic jitter: spreads retries without a random service.
+    let jitter = (retry * 37) % 100
+    delay + delay * jitter / 1000
+}
+
+/// Lifecycle events for `Config.on_event` hooks (logging, metrics).
+@derive(Copy, std.Eq, std.Show)
+pub enum HookEvent {
+    Attempt { attempt: u64 },
+    ValidationFailed { attempt: u64, issue_count: u64 },
+    TransportRetry { attempt: u64, delay_ms: u64 },
+    Success { attempt: u64, total_tokens: u64 },
 }
 
 /// Endpoint and retry settings for `extract`.
@@ -29,6 +101,42 @@ pub struct Config {
     /// Extra instructions appended to the built-in system message,
     /// e.g. "Amounts are in BDT. Dates use Asia/Dhaka."
     pub system_prompt: str = "",
+    /// Caller facts for `check_value` rules.
+    pub context: Context = Context { entries: [] },
+    /// Stop (fail `Error.Budget`) once cumulative reported tokens
+    /// exceed this. `.None` = no budget. Only as good as the
+    /// endpoint's usage reporting; the fake model reports zero.
+    pub token_budget: Option<u64> = .None,
+    /// Transport-failure retries with backoff. Default: none.
+    pub retry: RetryPolicy = RetryPolicy {},
+    /// Optional hook called on attempt/validation/retry/success.
+    /// A stored function cannot capture; keep it a plain named function.
+    pub on_event: Option<fn(HookEvent)> = .None,
+    /// Optional wait called with each backoff delay before a
+    /// transport retry. `.None` retries immediately.
+    pub sleep_ms: Option<fn(u64)> = .None,
+}
+
+/// Provider presets: OpenAI-compatible endpoints with the right
+/// `base_url` filled in. Adjust `mode` per provider/model support.
+pub fn Config.openai(model: str, api_key: str) -> Config {
+    Config { model: model.clone(), api_key: api_key.clone() }
+}
+
+pub fn Config.groq(model: str, api_key: str) -> Config {
+    Config { base_url: "https://api.groq.com/openai/v1", model: model.clone(), api_key: api_key.clone() }
+}
+
+pub fn Config.openrouter(model: str, api_key: str) -> Config {
+    Config { base_url: "https://openrouter.ai/api/v1", model: model.clone(), api_key: api_key.clone() }
+}
+
+pub fn Config.together(model: str, api_key: str) -> Config {
+    Config { base_url: "https://api.together.xyz/v1", model: model.clone(), api_key: api_key.clone() }
+}
+
+pub fn Config.deepseek(model: str, api_key: str) -> Config {
+    Config { base_url: "https://api.deepseek.com/v1", model: model.clone(), api_key: api_key.clone() }
 }
 
 @derive(std.Eq, std.Show, std.Json)
@@ -59,6 +167,14 @@ pub enum Error {
     BadResponse { message: str },
     /// The model never produced a value that fits the schema.
     Validation { issues: Vec<Issue>, attempts: u64, last_text: str },
+    /// The schema itself is broken (see `schema_errors`). Raised
+    /// before any model call, so no tokens are spent.
+    Schema { issues: Vec<Issue> },
+    /// Cumulative reported tokens exceeded `Config.token_budget`.
+    Budget { usage: Usage, budget: u64, attempts: u64 },
+    /// The endpoint cut the reply off (`finish_reason: "length"`),
+    /// so it cannot be complete JSON. Raise `max_tokens` and retry.
+    Incomplete { finish_reason: str, usage: Usage, attempts: u64 },
 }
 
 /// A value that fits the schema.
@@ -69,13 +185,53 @@ pub struct Outcome {
     pub text: str,
     /// How many model calls it took, counting the first.
     pub attempts: u64,
+    /// Token usage summed across all attempts.
+    pub usage: Usage = Usage {},
+    /// Endpoint finish reason of the successful reply, if reported.
+    pub finish_reason: str = "",
 }
 
 /// The model transport seam. Provide `Model.OpenAi` for a real endpoint or
 /// `Model.Fake` in tests; your own layer can wrap either.
 pub service Model {
-    /// Send one chat request and return the assistant's reply text.
-    fn complete(req: ChatRequest) -> str fails { Error };
+    /// Send one chat request and return the assistant's reply.
+    fn complete(req: ChatRequest) -> Completion fails { Error };
+}
+
+fn emit(config: Config, event: HookEvent) {
+    if config.on_event is .Some(hook) {
+        hook(event)
+    }
+}
+
+fn is_retryable(err: Error) -> bool {
+    match err {
+        .Transport { .. } => true,
+        .Http { status, .. } => status == 429 || status >= 500,
+        _ => false,
+    }
+}
+
+/// One model call with transport retries/backoff applied.
+fn call_model(req: ChatRequest, config: Config, attempt: u64) -> Completion needs { Model } fails { Error } {
+    let retries_used: u64 = 0
+    loop {
+        let result = try Model.complete(req)
+        match result {
+            .Ok(completion) => return completion,
+            .Err(err) => {
+                if !is_retryable(err) || retries_used >= config.retry.transport_retries {
+                    fail err
+                }
+                retries_used += 1
+                let delay = backoff_delay_ms(config.retry, retries_used)
+                emit(config, .TransportRetry { attempt: attempt, delay_ms: delay })
+                if config.sleep_ms is .Some(sleep) {
+                    sleep(delay)
+                }
+            }
+        }
+    }
 }
 
 /// Ask the model to fill `schema` from `prompt`, retrying with the exact
@@ -87,49 +243,96 @@ pub fn extract(schema: Schema, name: str, prompt: str, config: Config) -> Outcom
 /// Like `extract`, with a full message list instead of one user prompt.
 /// A system message describing the schema is prepended for you.
 pub fn extract_messages(schema: Schema, name: str, messages: Vec<Message>, config: Config) -> Outcome needs { Model } fails { Error } {
+    // Fail fast on a broken schema: no model call, no tokens spent.
+    let problems = schema_errors(schema)
+    if problems.len() > 0 {
+        fail Error.Schema { issues: problems }
+    }
     let schema_json = schema.to_json_schema()
-    let history: Vec<Message> = []
-    let system = "Reply with a single JSON value matching this JSON Schema exactly. No markdown, no explanation.\n$schema_json"
+    let base_history: Vec<Message> = []
+    let system = match config.mode {
+        .MdJson => "Reply with a single JSON value matching this JSON Schema exactly, inside a ```json code fence. No explanation.\n$schema_json",
+        .Tools => "Call the $name function with arguments matching its schema exactly.",
+        _ => "Reply with a single JSON value matching this JSON Schema exactly. No markdown, no explanation.\n$schema_json",
+    }
     if config.system_prompt.len() > 0 {
         system.push("\n${config.system_prompt}")
     }
-    history.push(Message { role: "system", content: system })
+    base_history.push(Message { role: "system", content: system })
     for i in 0..messages.len() {
-        history.push(messages[i].clone())
+        base_history.push(messages[i].clone())
     }
     let attempt: u64 = 0
+    let usage = Usage {}
+    // Only the latest failed exchange is kept in the history, so the
+    // retry prompt stays bounded however many attempts run.
+    let last_reply = ""
+    let last_issues: Vec<Issue> = []
     loop {
         attempt += 1
+        emit(config, .Attempt { attempt: attempt })
+        let history = base_history.clone()
+        if attempt > 1 {
+            history.push(Message { role: "assistant", content: last_reply.clone() })
+            history.push(Message {
+                role: "user",
+                content: "That reply does not fit the schema:\n${issues_text(last_issues)}Reply again with a single corrected JSON value only.",
+            })
+        }
         let req = ChatRequest {
             model: config.model.clone(),
-            messages: history.clone(),
+            messages: history,
             schema_name: name.clone(),
             schema_json: schema_json.clone(),
             mode: config.mode,
             temperature: config.temperature,
             max_tokens: config.max_tokens,
         }
-        let reply = Model.complete(req)?
-        let text = strip_fences(reply)
-        let issues = validate_text(schema, text)
+        let completion = call_model(req, config, attempt)?
+        usage = usage.add(completion.usage)
+        if config.token_budget is .Some(budget) {
+            if usage.total_tokens > budget {
+                fail Error.Budget { usage: usage, budget: budget, attempts: attempt }
+            }
+        }
+        if completion.finish_reason == "length" {
+            fail Error.Incomplete { finish_reason: completion.finish_reason.clone(), usage: usage, attempts: attempt }
+        }
+        let text = strip_fences(completion.text)
+        let issues = validate_text_with_context(schema, text, config.context)
         if issues.len() == 0 {
             let value = try std.json.Value.parse(text)
             match value {
                 .Ok(parsed) => {
                     let filled = apply_defaults(schema, parsed)
-                    return Outcome { value: filled.clone(), text: std.json.encode(filled), attempts: attempt }
+                    // Defaults were schema-checked up front, but never
+                    // return data that does not fit: re-validate the
+                    // filled value before handing it back.
+                    let filled_issues = validate_with_context(schema, filled, config.context)
+                    if filled_issues.len() == 0 {
+                        emit(config, .Success { attempt: attempt, total_tokens: usage.total_tokens })
+                        return Outcome {
+                            value: filled.clone(),
+                            text: std.json.encode(filled),
+                            attempts: attempt,
+                            usage: usage,
+                            finish_reason: completion.finish_reason.clone(),
+                        }
+                    }
+                    last_issues = filled_issues
                 }
-                .Err(_) => {}
+                .Err(_) => {
+                    last_issues = [Issue { path: "$", message: "response is not valid JSON" }]
+                }
             }
+        } else {
+            last_issues = issues
         }
+        emit(config, .ValidationFailed { attempt: attempt, issue_count: last_issues.len() })
         if attempt > config.max_retries {
-            fail Error.Validation { issues: issues.clone(), attempts: attempt, last_text: text.clone() }
+            fail Error.Validation { issues: last_issues.clone(), attempts: attempt, last_text: completion.text.clone() }
         }
-        history.push(Message { role: "assistant", content: reply.clone() })
-        history.push(Message {
-            role: "user",
-            content: "That reply does not fit the schema:\n${issues_text(issues)}Reply again with a single corrected JSON value only.",
-        })
+        last_reply = completion.text.clone()
     }
 }
 
@@ -144,11 +347,46 @@ pub fn extract_typed<T: std.Json>(schema: Schema, name: str, prompt: str, config
     }
 }
 
+/// Extract a list of items, each fitting `item_schema`. The model is
+/// asked for an object wrapping the list (strict structured outputs
+/// require an object root); you get the items, defaults applied.
+pub fn extract_list(item_schema: Schema, name: str, prompt: str, config: Config) -> Vec<std.json.Value> needs { Model } fails { Error } {
+    let wrapper = Schema.object([
+        Field.req("items", Schema.array(item_schema)),
+    ])
+    let outcome = extract(wrapper, name, prompt, config)?
+    let items: Vec<std.json.Value> = []
+    if outcome.value.get_view("items") is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(item) {
+                items.push(item.to_owned())
+            }
+        }
+    }
+    items
+}
+
+/// Like `extract_list`, decoding each item into your struct type.
+pub fn extract_list_typed<T: std.Json>(item_schema: Schema, name: str, prompt: str, config: Config) -> Vec<T> needs { Model } fails { Error } {
+    let items = extract_list(item_schema, name, prompt, config)?
+    let out: Vec<T> = []
+    for i in 0..items.len() {
+        let decoded = try std.json.decode<T>(std.json.encode(items[i].clone()))
+        match decoded {
+            .Ok(value) => out.push(value),
+            .Err(_) => fail Error.BadResponse { message: "validated JSON item did not decode into the target type" },
+        }
+    }
+    out
+}
+
 /// Extract the JSON value from a model reply: removes a surrounding
-/// markdown code fence and any prose before/after the outermost
-/// `{...}` or `[...]` ("Here is the order: {...} hope that helps").
-/// Replies that are a bare JSON scalar (number, string, bool, null)
-/// pass through trimmed.
+/// markdown code fence and any prose before/after the JSON value
+/// ("Here is the order: {...} hope that helps", "the answer is 42").
+/// A reply that already parses as JSON is returned untouched, so
+/// braces inside strings and bare scalars are never corrupted;
+/// otherwise the first balanced `{...}`/`[...]` span that parses
+/// wins, then the first scalar token that parses.
 pub fn strip_fences(text: str) -> str {
     let trimmed = text.trim()
     let body = if trimmed.starts_with("```") {
@@ -165,47 +403,76 @@ pub fn strip_fences(text: str) -> str {
     } else {
         trimmed
     }
-    // Find the outermost object/array span, if there is one.
-    let start = first_index_of(body, "{")
-    let start_arr = first_index_of(body, "[")
-    let open = match (start, start_arr) {
-        (.Some(a), .Some(b)) => if a < b { a } else { b },
-        (.Some(a), .None) => a,
-        (.None, .Some(b)) => b,
-        (.None, .None) => return body,
+    if parses_as_json(body) { return body }
+    // First balanced object/array span that parses.
+    let bytes = std.bytes.of_str(body)
+    for start in 0..bytes.len() {
+        if bytes[start] == 123 || bytes[start] == 91 {
+            if balanced_span(body, start) is .Some(span) {
+                if parses_as_json(span) { return span }
+            }
+        }
     }
-    let close_ch = if body[open..open + 1] == "{" { "}" } else { "]" }
-    if last_index_of(body, close_ch) is .Some(close) {
-        if close > open {
-            return body[open..close + 1].clone()
+    // A scalar buried in prose: first token that parses as JSON.
+    let words = body.split(" ")
+    for i in 0..words.len() {
+        let token = words[i].trim()
+        for suffix in [".", "!", "?", ",", ";", ":"] {
+            if token.ends_with(suffix) && token.len() > 1 {
+                token = token[0..token.len() - 1].clone()
+            }
+        }
+        if token.len() > 0 && parses_as_json(token) {
+            return token
         }
     }
     body
 }
 
-fn first_index_of(text: str, needle: str) -> Option<u64> {
-    let bytes = std.bytes.of_str(text)
-    let target = std.bytes.of_str(needle)
-    for i in 0..bytes.len() {
-        if bytes[i] == target[0] { return .Some(i) }
-    }
-    .None
+fn parses_as_json(text: str) -> bool {
+    let parsed = try std.json.Value.parse(text)
+    parsed is .Ok(_)
 }
 
-fn last_index_of(text: str, needle: str) -> Option<u64> {
+/// The balanced `{...}` or `[...]` starting at byte `start`, respecting
+/// strings and escapes. Byte scanning is UTF-8 safe: multibyte
+/// sequences never contain ASCII delimiter bytes.
+fn balanced_span(text: str, start: u64) -> Option<str> {
     let bytes = std.bytes.of_str(text)
-    let target = std.bytes.of_str(needle)
-    let found: Option<u64> = .None
-    for i in 0..bytes.len() {
-        if bytes[i] == target[0] { found = .Some(i) }
+    let depth: u64 = 0
+    let in_string = false
+    let escaped = false
+    for i in start..bytes.len() {
+        let b = bytes[i]
+        if in_string {
+            if escaped {
+                escaped = false
+            } else if b == 92 {
+                escaped = true
+            } else if b == 34 {
+                in_string = false
+            }
+            continue
+        }
+        if b == 34 {
+            in_string = true
+        } else if b == 123 || b == 91 {
+            depth += 1
+        } else if b == 125 || b == 93 {
+            if depth == 0 { return .None }
+            depth -= 1
+            if depth == 0 {
+                return .Some(text[start..i + 1].clone())
+            }
+        }
     }
-    found
+    .None
 }
 
 /// Real transport: POST `{base_url}/chat/completions` over `pkg/http`.
 /// Provide `http.Client.Host` in `main`, or `http.Client.Stub` in tests.
 pub layer Model.OpenAi(move config: Config): Model needs { http.Client } {
-    fn complete(req: ChatRequest) -> str fails { Error } {
+    fn complete(req: ChatRequest) -> Completion fails { Error } {
         let body = build_request_body(req)
         let url = "${trim_slash(config.base_url)}/chat/completions"
         let http_req = http.ClientRequest.post(url).with_json_body(body)
@@ -228,7 +495,7 @@ pub layer Model.OpenAi(move config: Config): Model needs { http.Client } {
         if resp.status < 200 || resp.status > 299 {
             fail Error.Http { status: resp.status, body: resp_text.clone() }
         }
-        parse_reply_content(resp_text)?
+        parse_completion(resp_text)?
     }
 }
 
@@ -239,10 +506,6 @@ fn trim_slash(url: str) -> str {
 /// The chat-completions request body for `req`, as JSON text.
 /// Public so custom `Model` layers can reuse it.
 pub fn build_request_body(req: ChatRequest) -> str {
-    let format = match req.mode {
-        .JsonSchema => "{\"type\":\"json_schema\",\"json_schema\":{\"name\":${std.json.encode(req.schema_name)},\"strict\":true,\"schema\":${req.schema_json}}}",
-        .JsonObject => "{\"type\":\"json_object\"}",
-    }
     let extra = ""
     if req.temperature is .Some(temperature) {
         extra.push(",\"temperature\":$temperature")
@@ -250,40 +513,86 @@ pub fn build_request_body(req: ChatRequest) -> str {
     if req.max_tokens is .Some(max_tokens) {
         extra.push(",\"max_tokens\":$max_tokens")
     }
-    "{\"model\":${std.json.encode(req.model)},\"messages\":${std.json.encode(req.messages)},\"response_format\":$format$extra}"
+    let head = "{\"model\":${std.json.encode(req.model)},\"messages\":${std.json.encode(req.messages)}"
+    match req.mode {
+        .JsonSchema => "$head,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":${std.json.encode(req.schema_name)},\"strict\":true,\"schema\":${req.schema_json}}}$extra}",
+        .JsonObject => "$head,\"response_format\":{\"type\":\"json_object\"}$extra}",
+        .MdJson => "$head$extra}",
+        .Tools => "$head,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":${std.json.encode(req.schema_name)},\"parameters\":${req.schema_json}}}],\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":${std.json.encode(req.schema_name)}}}$extra}",
+    }
 }
 
-/// Pull the assistant text out of a chat-completions response body.
-/// Handles both plain-string content and content-parts arrays
-/// (`[{"type":"text","text":"..."}]`, as some providers return).
+/// Pull the assistant reply out of a chat-completions response body:
+/// plain-string content, content-parts arrays (text parts only), or a
+/// forced tool call's arguments; plus usage and finish_reason.
+/// An empty content is an empty reply (validation will retry it);
+/// a refusal is a `BadResponse` carrying the refusal text.
 /// Public so custom `Model` layers can reuse it.
-pub fn parse_reply_content(body: str) -> str fails { Error } {
+pub fn parse_completion(body: str) -> Completion fails { Error } {
     let parsed = try std.json.Value.parse(body)
     let root = match parsed {
         .Ok(value) => value,
         .Err(_) => fail Error.BadResponse { message: "response body is not JSON" },
     }
+    let usage = parse_usage(root)
     if root.get_view("choices") is .Some(choices) {
         if choices.at_view(0) is .Some(first) {
+            let finish = if first.get_view("finish_reason") is .Some(reason) {
+                match reason.as_str() {
+                    .Some(text) => text.clone(),
+                    .None => "",
+                }
+            } else {
+                ""
+            }
             if first.get_view("message") is .Some(message) {
+                if message.get_view("refusal") is .Some(refusal) {
+                    if refusal.as_str() is .Some(text) {
+                        if text.len() > 0 {
+                            fail Error.BadResponse { message: "model refused: ${truncate(text)}" }
+                        }
+                    }
+                }
+                if message.get_view("tool_calls") is .Some(calls) {
+                    if calls.at_view(0) is .Some(call) {
+                        if call.get_view("function") is .Some(function) {
+                            if function.get_view("arguments") is .Some(arguments) {
+                                if arguments.as_str() is .Some(text) {
+                                    return Completion { text: text.clone(), usage: usage, finish_reason: finish }
+                                }
+                            }
+                        }
+                    }
+                }
                 if message.get_view("content") is .Some(content) {
                     if content.as_str() is .Some(text) {
-                        return text.clone()
+                        return Completion { text: text.clone(), usage: usage, finish_reason: finish }
                     }
                     if content.kind() == .Array {
                         let out = ""
                         for i in 0..content.len() {
                             if content.at_view(i) is .Some(part) {
-                                if part.get_view("text") is .Some(part_text) {
-                                    if part_text.as_str() is .Some(text) {
-                                        out.push(text)
+                                let part_type = if part.get_view("type") is .Some(kind) {
+                                    match kind.as_str() {
+                                        .Some(text) => text.clone(),
+                                        .None => "",
+                                    }
+                                } else {
+                                    ""
+                                }
+                                if part_type == "text" || part_type == "output_text" || part_type == "" {
+                                    if part.get_view("text") is .Some(part_text) {
+                                        if part_text.as_str() is .Some(text) {
+                                            out.push(text)
+                                        }
                                     }
                                 }
                             }
                         }
-                        if out.len() > 0 {
-                            return out
-                        }
+                        return Completion { text: out, usage: usage, finish_reason: finish }
+                    }
+                    if content.kind() == .Null {
+                        return Completion { text: "", usage: usage, finish_reason: finish }
                     }
                 }
             }
@@ -292,39 +601,39 @@ pub fn parse_reply_content(body: str) -> str fails { Error } {
     fail Error.BadResponse { message: "response has no choices[0].message.content string" }
 }
 
+fn parse_usage(root: std.json.Value) -> Usage {
+    let usage = Usage {}
+    if root.get_view("usage") is .Some(node) {
+        if node.get_view("prompt_tokens") is .Some(value) {
+            if value.as_u64() is .Some(n) { usage.prompt_tokens = n }
+        }
+        if node.get_view("completion_tokens") is .Some(value) {
+            if value.as_u64() is .Some(n) { usage.completion_tokens = n }
+        }
+        if node.get_view("total_tokens") is .Some(value) {
+            if value.as_u64() is .Some(n) { usage.total_tokens = n }
+        }
+    }
+    if usage.total_tokens == 0 {
+        usage.total_tokens = usage.prompt_tokens + usage.completion_tokens
+    }
+    usage
+}
+
+/// Just the assistant text from a chat-completions response body.
+/// Public so custom `Model` layers can reuse it.
+pub fn parse_reply_content(body: str) -> str fails { Error } {
+    let completion = parse_completion(body)?
+    completion.text.clone()
+}
+
 /// Test transport: replies with the given texts in order, no network.
 /// Running out of replies is a `Transport` error.
 pub layer Model.Fake(move replies: Vec<str>): Model, FakeCtrl {
-    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = fake_state(move replies)
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = fake_state_text(move replies)
 
-    fn complete(req: ChatRequest) -> str fails { Error } {
-        let result = std.sync.Shared.with_mutex(state, { mut s =>
-            s.calls += 1
-            s.requests.push(req.clone())
-            let seen = ""
-            for i in 0..req.messages.len() {
-                seen.push("${req.messages[i].role}: ${req.messages[i].content}\n")
-            }
-            s.prompts.push(seen)
-            if s.replies.len() == 0 {
-                Result.Err("fake model ran out of replies")
-            } else {
-                Result.Ok(s.replies[0].clone())
-            }
-        })
-        match result {
-            .Ok(text) => {
-                std.sync.Shared.with_mutex(state, { mut s =>
-                    let rest: Vec<str> = []
-                    for i in 1..s.replies.len() {
-                        rest.push(s.replies[i].clone())
-                    }
-                    s.replies = rest
-                })
-                text
-            }
-            .Err(message) => fail Error.Transport { message: message.clone() },
-        }
+    fn complete(req: ChatRequest) -> Completion fails { Error } {
+        fake_complete(state, req)?
     }
 
     fn calls() -> u64 {
@@ -340,6 +649,57 @@ pub layer Model.Fake(move replies: Vec<str>): Model, FakeCtrl {
     }
 }
 
+/// Like `Model.Fake`, with full `Completion` values so tests can
+/// script usage counts and finish reasons.
+pub layer Model.FakeFull(move completions: Vec<Completion>): Model, FakeCtrl {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = fake_state(move completions)
+
+    fn complete(req: ChatRequest) -> Completion fails { Error } {
+        fake_complete(state, req)?
+    }
+
+    fn calls() -> u64 {
+        std.sync.Shared.with_mutex(state, { s => s.calls })
+    }
+
+    fn prompts() -> Vec<str> {
+        std.sync.Shared.with_mutex(state, { s => s.prompts.clone() })
+    }
+
+    fn requests() -> Vec<ChatRequest> {
+        std.sync.Shared.with_mutex(state, { s => s.requests.clone() })
+    }
+}
+
+fn fake_complete(state: std.sync.Shared<std.sync.Mutex<FakeState>>, req: ChatRequest) -> Completion fails { Error } {
+    // Pop atomically inside one lock: concurrent callers each get a
+    // distinct reply.
+    let result = std.sync.Shared.with_mutex(state, { mut s =>
+        s.calls += 1
+        s.requests.push(req.clone())
+        let seen = ""
+        for i in 0..req.messages.len() {
+            seen.push("${req.messages[i].role}: ${req.messages[i].content}\n")
+        }
+        s.prompts.push(seen)
+        if s.replies.len() == 0 {
+            Result.Err("fake model ran out of replies")
+        } else {
+            let reply = s.replies[0].clone()
+            let rest: Vec<Completion> = []
+            for i in 1..s.replies.len() {
+                rest.push(s.replies[i].clone())
+            }
+            s.replies = rest
+            Result.Ok(reply)
+        }
+    })
+    match result {
+        .Ok(completion) => completion,
+        .Err(message) => fail Error.Transport { message: message.clone() },
+    }
+}
+
 /// Inspection seam for `Model.Fake`, provided alongside it.
 pub service FakeCtrl {
     fn calls() -> u64;
@@ -349,12 +709,20 @@ pub service FakeCtrl {
 }
 
 struct FakeState {
-    replies: Vec<str>,
+    replies: Vec<Completion>,
     calls: u64,
     prompts: Vec<str>,
     requests: Vec<ChatRequest>,
 }
 
-fn fake_state(move replies: Vec<str>) -> std.sync.Shared<std.sync.Mutex<FakeState>> {
+fn fake_state(move replies: Vec<Completion>) -> std.sync.Shared<std.sync.Mutex<FakeState>> {
     std.sync.Shared.new_mutex<FakeState>(FakeState { replies, calls: 0, prompts: [], requests: [] })
+}
+
+fn fake_state_text(move replies: Vec<str>) -> std.sync.Shared<std.sync.Mutex<FakeState>> {
+    let completions: Vec<Completion> = []
+    for i in 0..replies.len() {
+        completions.push(Completion { text: replies[i].clone(), finish_reason: "stop" })
+    }
+    fake_state(move completions)
 }

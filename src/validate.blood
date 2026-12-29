@@ -9,19 +9,147 @@ pub struct Issue {
 
 /// Every problem with `value` against `schema`; empty means it fits.
 /// All problems are collected, not just the first, so one retry can fix
-/// everything at once.
+/// everything at once. Schema mistakes (see `schema_errors`) are
+/// included, so a broken schema never silently passes.
 pub fn validate(schema: Schema, value: std.json.Value) -> Vec<Issue> {
+    validate_with_context(schema, value, Context.empty())
+}
+
+/// Like `validate`, with caller facts for `check_value` rules.
+pub fn validate_with_context(schema: Schema, value: std.json.Value, context: Context) -> Vec<Issue> {
     let issues: Vec<Issue> = []
-    check(schema, value, "$", mut issues)
-    issues
+    collect_schema_errors(schema, "$", 0, mut issues)
+    check(schema, value, "$", context, 0, mut issues)
+    dedupe_issues(issues)
 }
 
 /// Parse `text` as JSON and validate it. Unparseable text is one issue.
 pub fn validate_text(schema: Schema, text: str) -> Vec<Issue> {
+    validate_text_with_context(schema, text, Context.empty())
+}
+
+pub fn validate_text_with_context(schema: Schema, text: str, context: Context) -> Vec<Issue> {
     let parsed = try std.json.Value.parse(text)
     match parsed {
-        .Ok(value) => validate(schema, value),
+        .Ok(value) => validate_with_context(schema, value, context),
         .Err(_) => [Issue { path: "$", message: "response is not valid JSON" }],
+    }
+}
+
+/// Problems with the schema itself, independent of any value: inverted
+/// ranges, empty or duplicate enumerations, duplicate field names,
+/// constraints on the wrong kind (`.range` on a string), invalid
+/// regexes, and defaults that do not fit their own schema.
+/// `extract` fails fast on these before calling the model, so a broken
+/// schema never burns tokens on retries that cannot succeed.
+pub fn schema_errors(schema: Schema) -> Vec<Issue> {
+    let issues: Vec<Issue> = []
+    collect_schema_errors(schema, "$", 0, mut issues)
+    dedupe_issues(issues)
+}
+
+fn dedupe_issues(issues: Vec<Issue>) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    for i in 0..issues.len() {
+        let seen = false
+        for j in 0..out.len() {
+            if out[j].path == issues[i].path && out[j].message == issues[i].message { seen = true }
+        }
+        if !seen { out.push(issues[i].clone()) }
+    }
+    out
+}
+
+fn schema_issue(mut issues: Vec<Issue>, path: str, message: str) {
+    issues.push(Issue { path: path.clone(), message: "schema error: $message" })
+}
+
+fn collect_schema_errors(schema: Schema, path: str, depth: u64, mut issues: Vec<Issue>) {
+    if depth > 128 {
+        schema_issue(mut issues, path, "schema nesting is deeper than 128 levels")
+        return
+    }
+    if schema.min is .Some(min) {
+        if schema.max is .Some(max) {
+            if min > max {
+                schema_issue(mut issues, path, "range minimum $min is greater than maximum $max")
+            }
+        }
+    }
+    if schema.min_len is .Some(min_len) {
+        if schema.max_len is .Some(max_len) {
+            if min_len > max_len {
+                schema_issue(mut issues, path, "length minimum $min_len is greater than maximum $max_len")
+            }
+        }
+    }
+    // Constraints on the wrong kind would otherwise be silently ignored.
+    let is_number = match schema.kind { .Int => true, .Num => true, _ => false }
+    let is_string = match schema.kind { .Str => true, _ => false }
+    let has_length = match schema.kind { .Str => true, .Array { .. } => true, _ => false }
+    if (schema.min is .Some(_) || schema.max is .Some(_)) && !is_number {
+        schema_issue(mut issues, path, "range bounds only apply to integer/number schemas")
+    }
+    if schema.pattern is .Some(pattern) {
+        if !is_string {
+            schema_issue(mut issues, path, "pattern only applies to string schemas")
+        }
+        let compiled = try regex.Matcher.compile(pattern, regex.CompileOptions {})
+        if compiled is .Err(_) {
+            schema_issue(mut issues, path, "pattern is not a valid regular expression: ${truncate(pattern)}")
+        }
+    }
+    if schema.check is .Some(_) && !is_string {
+        schema_issue(mut issues, path, "check_str only applies to string schemas")
+    }
+    if (schema.min_len is .Some(_) || schema.max_len is .Some(_)) && !has_length {
+        schema_issue(mut issues, path, "length bounds only apply to string/array schemas")
+    }
+    match schema.kind {
+        .Enum { values } => {
+            if values.len() == 0 {
+                schema_issue(mut issues, path, "enumeration has no values")
+            }
+            for i in 0..values.len() {
+                for j in i + 1..values.len() {
+                    if values[i] == values[j] {
+                        schema_issue(mut issues, path, "enumeration value \"${truncate(values[i])}\" is duplicated")
+                    }
+                }
+            }
+        }
+        .Array { items } => collect_schema_errors(items.get(), "$path[]", depth + 1, mut issues),
+        .Object { fields } => {
+            for i in 0..fields.len() {
+                for j in i + 1..fields.len() {
+                    if fields[i].name == fields[j].name {
+                        schema_issue(mut issues, path, "field \"${truncate(fields[i].name)}\" is declared twice")
+                    }
+                }
+                collect_schema_errors(fields[i].schema, "$path.${fields[i].name}", depth + 1, mut issues)
+            }
+        }
+        .Optional { inner } => collect_schema_errors(inner.get(), path, depth + 1, mut issues),
+        _ => {}
+    }
+    // A default must itself fit the schema (with nested defaults
+    // applied), or `extract` could return schema-violating data.
+    if schema.default_json is .Some(default) {
+        let parsed = try std.json.Value.parse(default)
+        match parsed {
+            .Err(_) => schema_issue(mut issues, path, "default is not valid JSON: ${truncate(default)}"),
+            .Ok(value) => {
+                let filled = apply_defaults(schema, value)
+                let problems: Vec<Issue> = []
+                check(schema, filled, path, Context.empty(), depth + 1, mut problems)
+                for i in 0..problems.len() {
+                    // Nested schema errors are already reported above.
+                    if !problems[i].message.starts_with("schema error:") {
+                        schema_issue(mut issues, path, "default does not fit its schema: ${problems[i].message}")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -33,6 +161,15 @@ pub fn issues_text(issues: Vec<Issue>) -> str {
         out.push("- ${issue.path}: ${issue.message}\n")
     }
     out
+}
+
+/// Bound how much model text an issue echoes back. Unbounded echoes
+/// blow up the retry prompt and let a reply inject instructions into
+/// its own correction message.
+fn truncate(text: str) -> str {
+    if text.len() <= 80 { return text.clone() }
+    let cut = text.floor_char_boundary(80)
+    "${text[0..cut]}…"
 }
 
 fn kind_name(value: std.json.Value) -> str {
@@ -57,32 +194,31 @@ fn is_integer_value(value: std.json.Value) -> bool {
     false
 }
 
+/// A JSON number the runtime cannot represent as f64/i64/u64 at all
+/// (e.g. `1e400`). It must not slip past bounds checks.
+fn is_out_of_range_number(value: std.json.Value) -> bool {
+    value.kind() == .Number
+        && value.as_f64() is .None
+        && value.as_i64() is .None
+        && value.as_u64() is .None
+}
+
 fn wrong(mut issues: Vec<Issue>, path: str, want: str, value: std.json.Value) {
     issues.push(Issue { path: path.clone(), message: "expected $want, got ${kind_name(value)}" })
 }
 
-fn check(schema: Schema, value: std.json.Value, path: str, mut issues: Vec<Issue>) {
-    // Schema mistakes are reported as issues too, so a broken schema
-    // fails loudly instead of rejecting every reply mysteriously.
-    if schema.min is .Some(min) {
-        if schema.max is .Some(max) {
-            if min > max {
-                issues.push(Issue { path: path.clone(), message: "schema error: range minimum $min is greater than maximum $max" })
-            }
-        }
-    }
-    if schema.min_len is .Some(min_len) {
-        if schema.max_len is .Some(max_len) {
-            if min_len > max_len {
-                issues.push(Issue { path: path.clone(), message: "schema error: length minimum $min_len is greater than maximum $max_len" })
-            }
-        }
+fn check(schema: Schema, value: std.json.Value, path: str, context: Context, depth: u64, mut issues: Vec<Issue>) {
+    if depth > 128 {
+        issues.push(Issue { path: path.clone(), message: "value nesting is deeper than 128 levels" })
+        return
     }
     match schema.kind {
         .Str => check_string(schema, value, path, mut issues),
         .Int => {
             if value.kind() != .Number {
                 wrong(mut issues, path, "integer", value)
+            } else if is_out_of_range_number(value) {
+                issues.push(Issue { path: path.clone(), message: "number is outside the representable range" })
             } else if !is_integer_value(value) {
                 issues.push(Issue { path: path.clone(), message: "expected integer, got a non-integer number" })
             } else {
@@ -92,6 +228,8 @@ fn check(schema: Schema, value: std.json.Value, path: str, mut issues: Vec<Issue
         .Num => {
             if value.kind() != .Number {
                 wrong(mut issues, path, "number", value)
+            } else if is_out_of_range_number(value) {
+                issues.push(Issue { path: path.clone(), message: "number is outside the representable range" })
             } else {
                 check_bounds(schema, value, path, mut issues)
             }
@@ -101,7 +239,7 @@ fn check(schema: Schema, value: std.json.Value, path: str, mut issues: Vec<Issue
         }
         .Enum { values } => {
             if values.len() == 0 {
-                issues.push(Issue { path: path.clone(), message: "schema error: enumeration has no values" })
+                // Reported by schema_errors; nothing can match.
             } else if value.as_str() is .Some(text) {
                 let ok = false
                 for i in 0..values.len() {
@@ -111,9 +249,10 @@ fn check(schema: Schema, value: std.json.Value, path: str, mut issues: Vec<Issue
                     let list = ""
                     for i in 0..values.len() {
                         if i > 0 { list.push(", ") }
-                        list.push(values[i])
+                        list.push(truncate(values[i]))
+                        if list.len() > 200 { break }
                     }
-                    issues.push(Issue { path: path.clone(), message: "expected one of [$list], got \"$text\"" })
+                    issues.push(Issue { path: path.clone(), message: "expected one of [$list], got \"${truncate(text)}\"" })
                 }
             } else {
                 wrong(mut issues, path, "string", value)
@@ -126,16 +265,21 @@ fn check(schema: Schema, value: std.json.Value, path: str, mut issues: Vec<Issue
                 check_len(schema, value.len(), path, mut issues)
                 for i in 0..value.len() {
                     if value.at_view(i) is .Some(item) {
-                        check(items.get(), item.clone(), "$path[$i]", mut issues)
+                        check(items.get(), item.clone(), "$path[$i]", context, depth + 1, mut issues)
                     }
                 }
             }
         }
-        .Object { fields } => check_object(fields, value, path, mut issues),
+        .Object { fields } => check_object(fields, value, path, context, depth, mut issues),
         .Optional { inner } => {
             if value.kind() != .Null {
-                check(inner.get(), value, path, mut issues)
+                check(inner.get(), value, path, context, depth + 1, mut issues)
             }
+        }
+    }
+    if schema.check_value is .Some(check_fn) {
+        if check_fn(value, context) is .Some(message) {
+            issues.push(Issue { path: path.clone(), message: truncate(message.clone()) })
         }
     }
 }
@@ -153,21 +297,25 @@ fn char_len(text: str) -> u64 {
 fn check_string(schema: Schema, value: std.json.Value, path: str, mut issues: Vec<Issue>) {
     if value.as_str() is .Some(text) {
         check_len(schema, char_len(text), path, mut issues)
+        let pattern_failed = false
         if schema.pattern is .Some(pattern) {
             let compiled = try regex.Matcher.compile(pattern, regex.CompileOptions {})
             match compiled {
                 .Ok(matcher) => {
                     let bytes = std.bytes.of_str(text)
                     if !matcher.is_match_bytes_at(bytes, 0) {
-                        issues.push(Issue { path: path.clone(), message: "string \"$text\" does not match pattern $pattern" })
+                        pattern_failed = true
+                        issues.push(Issue { path: path.clone(), message: "string \"${truncate(text)}\" does not match pattern ${truncate(pattern)}" })
                     }
                 }
-                .Err(_) => issues.push(Issue { path: path.clone(), message: "schema pattern is not a valid regular expression: $pattern" }),
+                .Err(_) => {}
             }
         }
-        if schema.check is .Some(check_fn) {
+        // The custom check assumes the pattern's shape; running both
+        // would double-report one mistake.
+        if !pattern_failed && schema.check is .Some(check_fn) {
             if check_fn(text) is .Some(message) {
-                issues.push(Issue { path: path.clone(), message: message.clone() })
+                issues.push(Issue { path: path.clone(), message: truncate(message.clone()) })
             }
         }
     } else {
@@ -203,7 +351,7 @@ fn check_len(schema: Schema, len: u64, path: str, mut issues: Vec<Issue>) {
     }
 }
 
-fn check_object(fields: Vec<Field>, value: std.json.Value, path: str, mut issues: Vec<Issue>) {
+fn check_object(fields: Vec<Field>, value: std.json.Value, path: str, context: Context, depth: u64, mut issues: Vec<Issue>) {
     if value.kind() != .Object {
         wrong(mut issues, path, "object", value)
         return
@@ -213,11 +361,12 @@ fn check_object(fields: Vec<Field>, value: std.json.Value, path: str, mut issues
         if value.get_view(field.name) is .Some(member) {
             // An optional field sent as null is fine even when its schema
             // is not itself `optional(...)`: strict mode asks the model
-            // to send null instead of omitting the field.
+            // to send null instead of omitting the field. A default, if
+            // declared, replaces that null (see `apply_defaults`).
             if member.kind() == .Null && !field.required {
                 continue
             }
-            check(field.schema, member.clone(), "$path.${field.name}", mut issues)
+            check(field.schema, member.clone(), "$path.${field.name}", context, depth + 1, mut issues)
         } else if field.required && field.schema.default_json is .None {
             issues.push(Issue { path: "$path.${field.name}", message: "missing required field" })
         }
@@ -226,12 +375,19 @@ fn check_object(fields: Vec<Field>, value: std.json.Value, path: str, mut issues
         .Object { keys, values } => {
             for i in 0..keys.len() {
                 let key = keys[i].clone()
+                // The JSON parser keeps duplicate keys (last wins on
+                // lookup); a reply with duplicates is ambiguous.
+                for j in i + 1..keys.len() {
+                    if keys[j] == key {
+                        issues.push(Issue { path: "$path.$key", message: "duplicate field; send it once" })
+                    }
+                }
                 let known = false
                 for j in 0..fields.len() {
                     if fields[j].name == key { known = true }
                 }
                 if !known {
-                    issues.push(Issue { path: "$path.$key", message: "unknown field; remove it" })
+                    issues.push(Issue { path: "$path.${truncate(key)}", message: "unknown field; remove it" })
                 }
             }
             let _ = values.len()
@@ -241,12 +397,15 @@ fn check_object(fields: Vec<Field>, value: std.json.Value, path: str, mut issues
 }
 
 /// Return `value` with schema defaults filled in for missing object
-/// fields, recursively. Fields without a default stay absent; present
-/// values are kept as-is (nested defaults inside them still apply).
+/// fields, recursively — including defaults nested inside a default
+/// object, and defaults replacing an explicit `null` on an optional
+/// field. Fields without a default stay absent; present values are
+/// kept as-is (nested defaults inside them still apply). An
+/// unparseable default is omitted; `schema_errors` reports it.
 /// `extract` already does this; call it yourself when using
 /// `validate`/`validate_text` directly.
 pub fn apply_defaults(schema: Schema, value: std.json.Value) -> std.json.Value {
-    let text = defaults_json(schema, value)
+    let text = defaults_json(schema, value, 0)
     let parsed = try std.json.Value.parse(text)
     match parsed {
         .Ok(filled) => filled,
@@ -254,7 +413,19 @@ pub fn apply_defaults(schema: Schema, value: std.json.Value) -> std.json.Value {
     }
 }
 
-fn defaults_json(schema: Schema, value: std.json.Value) -> str {
+fn default_value_json(schema: Schema, depth: u64) -> Option<str> {
+    if schema.default_json is .Some(default) {
+        let parsed = try std.json.Value.parse(default)
+        match parsed {
+            .Ok(value) => return .Some(defaults_json(schema, value, depth + 1)),
+            .Err(_) => return .None,
+        }
+    }
+    .None
+}
+
+fn defaults_json(schema: Schema, value: std.json.Value, depth: u64) -> str {
+    if depth > 128 { return std.json.encode(value) }
     match schema.kind {
         .Object { fields } => {
             if value.kind() != .Object {
@@ -265,13 +436,21 @@ fn defaults_json(schema: Schema, value: std.json.Value) -> str {
             for i in 0..fields.len() {
                 let field = fields[i].clone()
                 if value.get_view(field.name) is .Some(member) {
+                    let member_json = if member.kind() == .Null && !field.required {
+                        match default_value_json(field.schema, depth) {
+                            .Some(filled) => filled,
+                            .None => "null",
+                        }
+                    } else {
+                        defaults_json(field.schema, member.clone(), depth + 1)
+                    }
                     if !first { out.push(",") }
                     first = false
-                    out.push("${std.json.encode(field.name)}:${defaults_json(field.schema, member.clone())}")
-                } else if field.schema.default_json is .Some(default) {
+                    out.push("${std.json.encode(field.name)}:$member_json")
+                } else if default_value_json(field.schema, depth) is .Some(filled) {
                     if !first { out.push(",") }
                     first = false
-                    out.push("${std.json.encode(field.name)}:$default")
+                    out.push("${std.json.encode(field.name)}:$filled")
                 }
             }
             // Keep unknown fields untouched; the validator flags them,
@@ -304,7 +483,7 @@ fn defaults_json(schema: Schema, value: std.json.Value) -> str {
             for i in 0..value.len() {
                 if i > 0 { out.push(",") }
                 if value.at_view(i) is .Some(item) {
-                    out.push(defaults_json(items.get(), item.clone()))
+                    out.push(defaults_json(items.get(), item.clone(), depth + 1))
                 }
             }
             out.push("]")
@@ -312,9 +491,12 @@ fn defaults_json(schema: Schema, value: std.json.Value) -> str {
         }
         .Optional { inner } => {
             if value.kind() == .Null {
-                "null"
+                match default_value_json(schema, depth) {
+                    .Some(filled) => filled,
+                    .None => "null",
+                }
             } else {
-                defaults_json(inner.get(), value)
+                defaults_json(inner.get(), value, depth + 1)
             }
         }
         _ => std.json.encode(value),

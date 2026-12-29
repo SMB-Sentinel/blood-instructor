@@ -6,11 +6,11 @@ namespace instructor.examples.custom_transport
 /// `build_request_body` / `parse_reply_content`.
 /// Run: blood run instructor.examples.custom_transport.main
 pub layer Canned: instructor.Model {
-    fn complete(req: instructor.ChatRequest) -> str fails { instructor.Error } {
+    fn complete(req: instructor.ChatRequest) -> instructor.Completion fails { instructor.Error } {
         // A real transport would POST this body to the endpoint.
         let _body = instructor.build_request_body(req)
         let canned = "{\"choices\":[{\"message\":{\"content\":\"{\\\"status\\\":\\\"open\\\"}\"}}]}"
-        instructor.parse_reply_content(canned)?
+        instructor.parse_completion(canned)?
     }
 }
 
