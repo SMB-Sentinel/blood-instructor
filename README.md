@@ -5,6 +5,9 @@
 [![Blood 0.0.26](https://img.shields.io/badge/Blood-0.0.26-red.svg)](https://github.com/anomalyco/blood)
 [![Tests](https://img.shields.io/badge/tests-47%20offline-brightgreen.svg)](#develop)
 [![blood.supply](https://img.shields.io/badge/blood.supply-zul--qarnain%2Finstructor-red.svg)](https://blood.supply/registry/#/zul-qarnain/instructor)
+[![Docs](https://img.shields.io/badge/docs-zul--qarnain.github.io-blue.svg)](https://zul-qarnain.github.io/blood-instructor/)
+
+📖 **Documentation:** https://zul-qarnain.github.io/blood-instructor/ — guide, API reference, examples, changelog and FAQ.
 
 **Structured extraction for LLM agents in [Blood](https://github.com/anomalyco/blood).**
 Define the shape once, the model fills it in, and if the reply doesn't

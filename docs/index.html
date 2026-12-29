@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>blood-instructor — structured extraction for LLM agents in Blood</title>
+<meta name="description" content="Define a schema, call an OpenAI-compatible model, validate the JSON, and re-ask with the exact validation errors until it fits. v0.3.1, Blood 0.0.26.">
+<style>
+:root{--bg:#0c0e12;--bg2:#12151c;--surface:#171b24;--surface2:#1d222e;--text:#e8eaf0;--muted:#a7adbb;--border:#2a3040;--accent:#ff4d5e;--accent2:#ffb3ba;--code-bg:#0a0c10;--kw:#ff7b8a;--str:#a8d8a8;--num:#f2c078;--com:#7d8595;--fn:#8ec7ff;--shadow:0 18px 50px rgba(0,0,0,.45)}
+html[data-theme="light"]{--bg:#f7f7f5;--bg2:#ffffff;--surface:#ffffff;--surface2:#f0efe9;--text:#1b1e26;--muted:#565d6d;--border:#ddd9cf;--accent:#c81e2b;--accent2:#8f1220;--code-bg:#171a21;--shadow:0 18px 50px rgba(60,50,30,.14)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.65 -apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+a{color:var(--accent2);text-decoration:none}a:hover{text-decoration:underline}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.88em;background:var(--surface2);border:1px solid var(--border);border-radius:5px;padding:.08em .35em}
+pre{position:relative;background:var(--code-bg);border:1px solid var(--border);border-radius:12px;padding:18px 20px;overflow-x:auto;margin:16px 0}
+pre code{background:none;border:0;padding:0;color:#e8eaf0;font-size:13.5px;line-height:1.6;white-space:pre}
+.tok-kw{color:var(--kw);font-weight:600}.tok-str{color:var(--str)}.tok-num{color:var(--num)}.tok-com{color:var(--com);font-style:italic}.tok-fn{color:var(--fn)}
+.copy-btn{position:absolute;top:8px;right:8px;background:#232936;color:#cfd5e1;border:1px solid #39415a;border-radius:7px;padding:4px 10px;font-size:12px;cursor:pointer}
+.copy-btn:hover{background:#2d3548}
+.layout{display:flex;max-width:1320px;margin:0 auto}
+.sidebar{position:sticky;top:0;height:100vh;width:264px;flex:0 0 264px;padding:28px 22px;border-right:1px solid var(--border);background:var(--bg2);overflow-y:auto}
+.brand{font-size:21px;font-weight:800;letter-spacing:-.02em}.brand .drop{color:var(--accent)}
+.brand-sub{color:var(--muted);font-size:13px;margin:4px 0 22px}
+.nav a{display:block;color:var(--muted);padding:6px 10px;border-radius:8px;font-size:14.5px}
+.nav a:hover{color:var(--text);background:var(--surface2);text-decoration:none}
+.nav .nav-head{margin:18px 10px 6px;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);opacity:.75}
+#theme-toggle{margin-top:26px;width:100%;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px;cursor:pointer;font-size:14px}
+main{flex:1;min-width:0;padding:44px 52px 90px}
+section{scroll-margin-top:24px;margin-bottom:64px}
+h1{font-size:46px;line-height:1.08;letter-spacing:-.03em;margin:10px 0 16px}
+h2{font-size:31px;letter-spacing:-.02em;margin:0 0 14px;padding-top:8px}
+h3{font-size:20px;margin:30px 0 8px}h4{font-size:16.5px;margin:22px 0 6px}
+p,li{color:var(--text)} .muted{color:var(--muted)}
+.hero{padding:26px 0 6px}
+.eyebrow{color:var(--accent);font-weight:700;letter-spacing:.12em;text-transform:uppercase;font-size:12.5px}
+.lede{font-size:19px;color:var(--muted);max-width:760px}
+.badges{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0}
+.badge{border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:4px 12px;font-size:13px;color:var(--muted)}
+.badge strong{color:var(--text)}
+.flow{display:flex;align-items:stretch;gap:10px;flex-wrap:wrap;margin:26px 0}
+.flow .box{flex:1;min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px;box-shadow:var(--shadow)}
+.flow .box b{display:block;margin-bottom:5px}.flow .box span{color:var(--muted);font-size:13.5px}
+.flow .box code{overflow-wrap:anywhere;word-break:break-word}
+.flow .arrow{align-self:center;color:var(--accent);font-size:22px;font-weight:800}
+.callout{border-left:4px solid var(--accent);background:var(--surface);border-radius:0 12px 12px 0;padding:14px 18px;margin:20px 0}
+table{border-collapse:collapse;width:100%;margin:16px 0;font-size:14.5px;display:block;overflow-x:auto}
+th,td{border:1px solid var(--border);padding:9px 12px;text-align:left;vertical-align:top}
+th{background:var(--surface2)}
+td,th{overflow-wrap:break-word}
+p code,li code,td code{overflow-wrap:anywhere}
+footer{border-top:1px solid var(--border);padding-top:22px;color:var(--muted);font-size:14px}
+.topbar{display:none}
+@media(max-width:860px){
+ .layout{flex-direction:column}
+ .sidebar{position:static;width:auto;height:auto;flex:none;border-right:0;border-bottom:1px solid var(--border);padding:18px}
+ .nav{display:flex;flex-wrap:wrap;gap:2px}.nav .nav-head{display:none}
+ main{padding:26px 20px 70px}h1{font-size:34px}h2{font-size:26px}
+ #theme-toggle{width:auto;padding:8px 16px}
+}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><span class="drop">&#129656;</span> blood-instructor</div>
+    <div class="brand-sub">Structured extraction for LLM agents in Blood · v0.3.1</div>
+    
+<nav class="nav">
+  <div class="nav-head">Start</div>
+  <a href="#home">Home &amp; install</a>
+  <a href="#quickstart">Quickstart</a>
+  <div class="nav-head">Guide</div>
+  <a href="#guide-schema">Schemas</a>
+  <a href="#guide-validation">Validation &amp; retries</a>
+  <a href="#guide-modes">Modes: strict / Tools / MD_JSON</a>
+  <a href="#guide-providers">Providers &amp; Config</a>
+  <a href="#guide-defaults">Defaults &amp; presets</a>
+  <a href="#guide-usage">Usage, budget, hooks</a>
+  <a href="#guide-transport">Custom transport</a>
+  <a href="#guide-errors">Errors</a>
+  <div class="nav-head">Reference</div>
+  <a href="#api">API reference</a>
+  <a href="#examples">Examples</a>
+  <a href="#changelog">Changelog</a>
+  <a href="#contributing">Contributing</a>
+  <a href="#faq">FAQ &amp; limits</a>
+</nav>
+
+    <button id="theme-toggle" type="button">Switch to light</button>
+  </aside>
+  <main>
+
+<section id="home" class="hero">
+  <div class="eyebrow">Structured extraction for LLM agents in Blood</div>
+  <h1>Define the shape once.<br>The model fills it in — or tries again.</h1>
+  <p class="lede"><strong>blood-instructor</strong> turns messy LLM replies into data that
+  matches your schema. If a reply does not fit, it automatically asks again, telling the
+  model exactly what was wrong, until it fits or retries run out. Your code only ever
+  receives data that matches your shape.</p>
+  <div class="badges">
+    <span class="badge">Version <strong>v0.3.1</strong></span>
+    <span class="badge">Blood <strong>0.0.26</strong> (pinned)</span>
+    <span class="badge"><strong>47</strong> offline tests</span>
+    <span class="badge">Registry <strong>zul-qarnain/instructor</strong></span>
+    <span class="badge">License <strong>MIT</strong></span>
+  </div>
+  <div class="flow">
+    <div class="box"><b>Messy message</b><span>&ldquo;Hi, I'd like 2 printed kurtis please. Alex Carter, number 01000000000&rdquo;</span></div>
+    <div class="arrow">&rarr;</div>
+    <div class="box"><b>Your schema</b><span>Fields, patterns, ranges, enums, defaults — declared once in Blood.</span></div>
+    <div class="arrow">&rarr;</div>
+    <div class="box"><b>Validated JSON</b><span><code>{"customer":"Alex Carter","phone":"01000000000","quantity":2,"payment":"cash"}</code></span></div>
+    <div class="arrow">&#8635;</div>
+    <div class="box"><b>Retry with errors</b><span>Every problem, with its JSON path, is fed back for one-shot repair.</span></div>
+  </div>
+  <div class="callout"><strong>Pre-alpha warning:</strong> Blood itself is early pre-alpha
+  with no backward compatibility before 1.0, and its TLS/crypto are unaudited. Do not use
+  this package (or Blood's TLS) for production secrets or payments yet. This package is
+  pinned to Blood <strong>0.0.26</strong>. Inspired by Python's Instructor library; this is
+  an original implementation for Blood, no code copied.</div>
+  <h3>Install</h3>
+  <p>Listed on the <a href="https://blood.supply/registry/#/zul-qarnain/instructor">blood.supply registry</a>
+  as <code>zul-qarnain/instructor</code> v0.3.1. The registry's pinned install command:</p>
+  <pre><code class="lang-sh">blood pkg add github:Zul-Qarnain/blood-instructor@9e61a68c97e3c6591b90a434102adae0f4472cba --name instructor</code></pre>
+  <p>Or install by tag directly from Git:</p>
+  <pre><code class="lang-sh">blood pkg add github:Zul-Qarnain/blood-instructor@v0.3.1 --name instructor</code></pre>
+  <p class="muted"><code>blood pkg add</code> prints the capability lines this package needs
+  (it depends on the official <code>http</code> and <code>regex</code> packages); paste them
+  into your <code>package.blood</code>, then run <code>blood pkg lock</code>.</p>
+</section>
+
+<section id="quickstart">
+  <h2>Quickstart</h2>
+  <p>Declare a schema, build a <code>Config</code>, provide a transport, and extract
+  straight into your own struct with <code>extract_typed&lt;T&gt;</code>:</p>
+  <pre><code class="lang-blood">namespace app
+
+@derive(std.Json, std.Show)
+struct Order {
+    customer: str,
+    phone: str,
+    product: str,
+    quantity: u64,
+    payment: str,
+}
+
+pub fn main() fails { instructor.Error, std.sys.IoError } {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("customer", instructor.Schema.string().length(1, 80)),
+        instructor.Field.req("phone", instructor.Schema.string().pattern("^01[0-9]{9}$")),
+        instructor.Field.req("product", instructor.Schema.string()),
+        instructor.Field.req("quantity", instructor.Schema.integer().range(1.0, 100.0)),
+        instructor.Field.req("payment",
+            instructor.Schema.enumeration(["cash", "card"]).default_str("cash")),
+    ])
+    let config = instructor.Config {
+        model: "gpt-4o-mini",
+        api_key: "sk-...", // read from your secret store, never commit a key
+        max_retries: 3,
+        temperature: .Some(0.0),
+    }
+    provide { http.Client.Host, instructor.Model.OpenAi(config) } {
+        let order = instructor.extract_typed&lt;Order&gt;(
+            schema,
+            "order",
+            "Hi, I'd like 2 printed kurtis please. Alex Carter, number 01000000000",
+            config,
+        )?
+        std.sys.Stdio.write_out("$order\n")?
+    }
+}</code></pre>
+  <p>If the model replies with a bad phone number or a quantity of zero, the validator
+  collects <em>every</em> problem and the next request tells the model exactly what to fix,
+  with JSON paths such as <code>$.phone</code> and <code>$.quantity</code>. After
+  <code>max_retries</code> retries it fails with <code>instructor.Error.Validation</code>,
+  carrying all issues, the attempt count, and the last raw reply.</p>
+  <p>No API key handy? Every <a href="#examples">example</a> runs offline against the fake
+  model, and the test suite (47 tests) never touches the network:</p>
+  <pre><code class="lang-sh">blood test    # 47 tests, fake model only, no network\nblood check\nblood lint</code></pre>
+</section>
+
+<section id="guide">
+  <h2>Guide</h2>
+
+  <h3 id="guide-schema">Schemas</h3>
+  <p>Build shapes with the <code>instructor.Schema</code> constructors and refine them by
+  chaining. Fields are required with <code>Field.req</code> or optional with
+  <code>Field.opt</code>; <code>Schema.optional(inner)</code> additionally allows JSON
+  <code>null</code>. Refinements chained after <code>optional(...)</code> apply to the
+  inner schema, so <code>Schema.optional(Schema.integer()).range(1.0, 5.0)</code> works
+  as it reads.</p>
+  <pre><code class="lang-blood">let schema = instructor.Schema.object([
+    instructor.Field.req("customer", instructor.Schema.string().length(1, 80).describe("Customer name")),
+    instructor.Field.req("phone", instructor.Schema.string().pattern("^01[0-9]{9}$")),
+    instructor.Field.req("quantity", instructor.Schema.integer().range(1.0, 100.0)),
+    instructor.Field.req("payment", instructor.Schema.enumeration(["cash", "card"])),
+    instructor.Field.opt("items", instructor.Schema.array(instructor.Schema.string()).length(0, 20)),
+    instructor.Field.opt("note", instructor.Schema.optional(instructor.Schema.string())),
+])</code></pre>
+  <ul>
+    <li><code>.describe(text)</code> — sent to the model as the JSON Schema <code>description</code>.</li>
+    <li><code>.range(min, max)</code> — inclusive numeric bounds (integer/number only).</li>
+    <li><code>.pattern(regex)</code> — a string must match; anchor with <code>^</code> and <code>$</code> for a full match.</li>
+    <li><code>.length(min, max)</code> — characters (not bytes) for strings, items for arrays.</li>
+    <li><code>schema.to_json_schema()</code> — the JSON Schema text sent to the model.</li>
+  </ul>
+  <p>Presets cover the common string shapes: <code>Schema.email()</code>,
+  <code>Schema.url()</code>, <code>Schema.date()</code> (a real calendar check — leap
+  years and month lengths, so <code>2026-02-30</code> is rejected),
+  <code>Schema.uuid()</code>, <code>Schema.slug()</code> and <code>Schema.semver()</code>.
+  Email and URL presets are shape checks only; they do not prove a mailbox or host exists,
+  and credential-carrying URLs are rejected.</p>
+  <p>For rules the built-ins cannot express, attach a plain function (stored functions
+  cannot capture): <code>.check_str(fn)</code> receives the string and returns
+  <code>.Some(message)</code> to reject it — the message is fed back to the model, so make
+  it instructive. <code>.check_value(fn)</code> receives the whole value plus a caller
+  <code>Context</code>, which is how cross-field rules work (&ldquo;end must be after
+  start&rdquo;). Build a context with <code>Context.empty()</code> and
+  <code>.with(name, value)</code>, read it back with <code>Context.get(c, name)</code>, and
+  set it on <code>Config.context</code>.</p>
+  <p><strong>Fail-fast schema checking:</strong> <code>schema_errors(schema)</code> catches
+  inverted ranges/lengths, duplicate fields or enum values, wrong-kind constraints
+  (<code>.range</code> on a string), bad regexes, and defaults that do not fit their own
+  schema. <code>extract</code> raises <code>Error.Schema</code> before any model call, so a
+  broken schema never burns tokens.</p>
+
+  <h3 id="guide-validation">Validation and the retry loop</h3>
+  <p>The validator collects every problem at once, each with a JSON path such as
+  <code>$.items[2].qty</code>. On a failed attempt, only the latest failed exchange is kept
+  in the history (so the retry prompt stays bounded) and the model is told exactly what to
+  fix. Code fences and prose around the JSON are stripped before validation, and
+  content-parts response shapes are understood. Duplicate JSON keys in a reply are flagged,
+  and echoed model text in issues is bounded so a reply cannot inject instructions into its
+  own correction message.</p>
+  <p>You can also use the validator on its own, with no model involved:
+  <code>validate(schema, value)</code>, <code>validate_text(schema, text)</code>, and the
+  <code>_with_context</code> variants return a <code>Vec&lt;Issue&gt;</code> (empty means it
+  fits). <code>issues_text(issues)</code> formats them as plain lines, ready to send back
+  to a model.</p>
+  <p><code>Config.max_retries</code> (default 3) counts retries <em>after</em> the first
+  attempt. Exhaustion fails with <code>Error.Validation</code> carrying all issues, the
+  attempt count, and the last raw reply (<code>last_text</code>).</p>
+
+  <h3 id="guide-modes">Enforcement modes</h3>
+  <p>Endpoints differ in what they support, so <code>Config.mode</code> picks how the schema
+  is enforced:</p>
+  <table>
+    <tr><th>Mode</th><th>How it works</th><th>Use when</th></tr>
+    <tr><td><code>.JsonSchema</code> (default)</td><td>Strict <code>response_format</code> with the JSON Schema; optional fields are sent required-but-nullable, as strict mode demands.</td><td>The endpoint supports structured outputs.</td></tr>
+    <tr><td><code>.Tools</code></td><td>The schema is sent as a function/tool definition and that tool call is forced.</td><td>The provider supports tool calling better than structured outputs — many OpenAI-compatible providers do.</td></tr>
+    <tr><td><code>.JsonObject</code></td><td>Only asks for a JSON object; the schema goes in the prompt.</td><td>The endpoint has JSON mode but no structured outputs.</td></tr>
+    <tr><td><code>.MdJson</code></td><td>Asks for a markdown <code>```json</code> fence and sends no <code>response_format</code> at all.</td><td>The endpoint rejects both of the above.</td></tr>
+  </table>
+  <p>Whichever mode you pick, the reply is still validated locally and retried with the
+  exact errors — the mode only changes how the first ask is shaped.</p>
+
+  <h3 id="guide-providers">Providers and Config</h3>
+  <p>Any OpenAI-compatible <strong>HTTPS</strong> endpoint works. Presets fill in the base
+  URL for you; adjust <code>mode</code> per provider/model support:</p>
+  <pre><code class="lang-blood">let config = instructor.Config.openai("gpt-4o-mini", key)
+let config = instructor.Config.groq(model, key)
+let config = instructor.Config.openrouter(model, key)
+let config = instructor.Config.together(model, key)
+let config = instructor.Config.deepseek(model, key)</code></pre>
+  <table>
+    <tr><th>Field</th><th>Default</th><th>Meaning</th></tr>
+    <tr><td><code>base_url</code></td><td><code>https://api.openai.com/v1</code></td><td>OpenAI-compatible base URL, without <code>/chat/completions</code>. HTTPS only — Blood's <code>pkg/http</code> client rejects plain <code>http://</code>, so a local server such as Ollama needs an HTTPS proxy in front of it.</td></tr>
+    <tr><td><code>api_key</code></td><td><code>""</code></td><td>Bearer key. Empty sends no <code>Authorization</code> header. Read it from your secret store; never commit a key.</td></tr>
+    <tr><td><code>model</code></td><td>— (required)</td><td>Model name sent to the endpoint.</td></tr>
+    <tr><td><code>max_retries</code></td><td><code>3</code></td><td>Validation retries after the first attempt.</td></tr>
+    <tr><td><code>mode</code></td><td><code>.JsonSchema</code></td><td>Enforcement mode, see above.</td></tr>
+    <tr><td><code>temperature</code></td><td><code>.None</code></td><td><code>.None</code> sends nothing and lets the endpoint use its default; <code>0.0</code> is a good choice for extraction.</td></tr>
+    <tr><td><code>max_tokens</code></td><td><code>.None</code></td><td>Cap on reply tokens. <code>.None</code> sends nothing.</td></tr>
+    <tr><td><code>system_prompt</code></td><td><code>""</code></td><td>Extra instructions appended to the built-in system message.</td></tr>
+    <tr><td><code>context</code></td><td>empty</td><td>Caller facts for <code>check_value</code> rules.</td></tr>
+    <tr><td><code>token_budget</code></td><td><code>.None</code></td><td>Fail with <code>Error.Budget</code> once cumulative reported tokens exceed this.</td></tr>
+    <tr><td><code>retry</code></td><td>no transport retries</td><td><code>RetryPolicy</code> for transport failures, see below.</td></tr>
+    <tr><td><code>on_event</code></td><td><code>.None</code></td><td>Hook called on attempt/validation/retry/success.</td></tr>
+    <tr><td><code>sleep_ms</code></td><td><code>.None</code></td><td>Wait called with each backoff delay before a transport retry.</td></tr>
+  </table>
+
+  <h3 id="guide-defaults">Defaults and presets</h3>
+  <p><code>.default_str("cash")</code>, <code>.default_int(1)</code>,
+  <code>.default_bool(false)</code> and <code>.default_json(json_text)</code> fill fields
+  the model omits — a missing field with a default is not a validation error. Defaults
+  nested inside a default object are applied, and an optional field sent as
+  <code>null</code> receives its default. Defaults are validated against their own schema
+  up front, and the filled value is re-validated before it is returned:
+  <code>extract</code> never returns data that violates your schema.
+  <code>apply_defaults(schema, value)</code> exposes the same filling on its own.</p>
+
+  <h3 id="guide-usage">Usage, budget, and hooks</h3>
+  <p><code>Outcome.usage</code> sums the endpoint-reported prompt/completion/total tokens
+  across every attempt, including validation retries, and <code>Outcome.finish_reason</code>
+  carries the successful reply's finish reason. Set <code>Config.token_budget</code> to fail
+  with <code>Error.Budget</code> once cumulative reported tokens exceed it — only as good
+  as the endpoint's usage reporting (the fake model reports zero). A reply cut off with
+  <code>finish_reason: "length"</code> fails immediately with <code>Error.Incomplete</code>
+  instead of retrying truncated JSON; raise <code>max_tokens</code> and retry.</p>
+  <p><code>Config.on_event</code> hooks report lifecycle events for logging and metrics:
+  <code>.Attempt</code>, <code>.ValidationFailed</code> (with issue count),
+  <code>.TransportRetry</code> (with the backoff delay), and <code>.Success</code> (with
+  total tokens). A stored hook is a plain named function; it cannot capture.</p>
+  <p>Transport failures are separate from validation retries: network errors and HTTP
+  429/5xx retry with exponential backoff when you set <code>Config.retry</code>
+  (<code>RetryPolicy</code>: <code>transport_retries</code>, <code>base_delay_ms</code>
+  default 250, <code>max_delay_ms</code> default 8000; delays are
+  <code>base_delay_ms * 2^retry</code>, capped, with deterministic jitter —
+  <code>backoff_delay_ms(policy, retry)</code> computes one). Blood has no ambient sleep
+  service, so waiting is your choice: set <code>Config.sleep_ms</code> and it is called with
+  each delay; leave it <code>.None</code> to retry immediately.</p>
+
+  <h3 id="guide-transport">Transports and custom layers</h3>
+  <p>Transports are Blood services, so they swap cleanly:</p>
+  <ul>
+    <li><code>instructor.Model.OpenAi(config)</code> — real HTTP via <code>pkg/http</code>; also provide <code>http.Client.Host</code> in <code>main</code>.</li>
+    <li><code>instructor.Model.Fake(["{...}", "{...}"])</code> — scripted replies for tests and examples, no network, no API key. <code>Model.FakeFull([Completion { ... }])</code> scripts usage and finish reasons too, and <code>instructor.FakeCtrl</code> reports the <code>calls()</code>, <code>prompts()</code> and <code>requests()</code> it saw.</li>
+    <li>Your own layer — implement the <code>Model</code> service
+    (<code>complete(req) -&gt; Completion</code>) and reuse
+    <code>build_request_body(req)</code>, <code>parse_completion(body)</code> and
+    <code>parse_reply_content(body)</code>. Custom layers return
+    <code>instructor.Completion</code>; <code>Completion.text_only(text)</code> is the
+    shortcut when a transport has no usage metadata. See the
+    <a href="#example-custom-transport">custom transport example</a>.</li>
+  </ul>
+  <p>For a list of items instead of one object, <code>extract_list</code> /
+  <code>extract_list_typed&lt;T&gt;</code> ask for an object wrapping the list (strict
+  structured outputs require an object root) and hand you the items, defaults applied.
+  <code>extract_messages(schema, name, messages, config)</code> takes a full message list
+  instead of one user prompt; a system message describing the schema is prepended for you.</p>
+
+  <h3 id="guide-errors">Errors</h3>
+  <p>Every failure is one typed enum, <code>instructor.Error</code>:</p>
+  <table>
+    <tr><th>Variant</th><th>Meaning</th></tr>
+    <tr><td><code>Transport { message }</code></td><td>The transport itself failed (network, TLS, bad header, ...).</td></tr>
+    <tr><td><code>Http { status, body }</code></td><td>The endpoint answered with a non-2xx status.</td></tr>
+    <tr><td><code>BadResponse { message }</code></td><td>The endpoint answered 2xx but not in chat-completions shape (including refusals, and validated JSON that does not decode into your target type).</td></tr>
+    <tr><td><code>Validation { issues, attempts, last_text }</code></td><td>The model never produced a value that fits the schema; carries all issues and the last raw reply.</td></tr>
+    <tr><td><code>Schema { issues }</code></td><td>The schema itself is broken. Raised before any model call, so no tokens are spent.</td></tr>
+    <tr><td><code>Budget { usage, budget, attempts }</code></td><td>Cumulative reported tokens exceeded <code>Config.token_budget</code>.</td></tr>
+    <tr><td><code>Incomplete { finish_reason, usage, attempts }</code></td><td>The reply was cut off (<code>finish_reason: "length"</code>), so it cannot be complete JSON.</td></tr>
+  </table>
+</section>
+
+<section id="api">
+  <h2>API reference</h2>
+  <p class="muted">Everything below is the public surface of the <code>instructor</code>
+  namespace in v0.3.1, taken from <code>src/schema.blood</code>,
+  <code>src/validate.blood</code> and <code>src/client.blood</code>.</p>
+  <h3>Schemas</h3>
+  <table><tr><th>Signature</th><th>What it does</th></tr><tr><td><code>Schema.string() / integer() / number() / boolean()</code></td><td>Scalar schema constructors.</td></tr><tr><td><code>Schema.enumeration(values: Vec&lt;str&gt;)</code></td><td>One of the given strings.</td></tr><tr><td><code>Schema.array(items: Schema)</code></td><td>Array of item-schema values; .length bounds the item count.</td></tr><tr><td><code>Schema.object(fields: Vec&lt;Field&gt;)</code></td><td>Object with named fields.</td></tr><tr><td><code>Schema.optional(inner: Schema)</code></td><td>The value may also be JSON null.</td></tr><tr><td><code>Schema.email() / url() / date() / uuid() / slug() / semver()</code></td><td>String presets. date() checks the real calendar.</td></tr><tr><td><code>Field.req(name, schema) / Field.opt(name, schema)</code></td><td>Required / optional object field.</td></tr><tr><td><code>Schema.describe(s, text)</code></td><td>Description sent to the model.</td></tr><tr><td><code>Schema.range(s, min, max)</code></td><td>Inclusive numeric bounds (integer/number).</td></tr><tr><td><code>Schema.pattern(s, regex)</code></td><td>String must match the regex.</td></tr><tr><td><code>Schema.length(s, min, max)</code></td><td>String characters / array items.</td></tr><tr><td><code>Schema.check_str(s, fn(str) -&gt; Option&lt;str&gt;)</code></td><td>Custom string rule; .Some(message) rejects.</td></tr><tr><td><code>Schema.check_value(s, fn(Value, Context) -&gt; Option&lt;str&gt;)</code></td><td>Whole-value / cross-field rule with caller Context.</td></tr><tr><td><code>Schema.default_str / default_int / default_bool / default_json</code></td><td>Default filled in when the field is missing.</td></tr><tr><td><code>Schema.to_json_schema(s) -&gt; str</code></td><td>The JSON Schema text sent to the model.</td></tr><tr><td><code>Context.empty() / Context.with(c, name, value) / Context.get(c, name)</code></td><td>Caller facts for check_value rules.</td></tr></table>
+  <h3>Extraction and validation</h3>
+  <table><tr><th>Signature</th><th>What it does</th></tr><tr><td><code>extract(schema, name, prompt, config) -&gt; Outcome</code></td><td>Validated value, JSON text (defaults filled), attempts, cumulative usage, finish_reason. Needs { Model }, fails { Error }.</td></tr><tr><td><code>extract_messages(schema, name, messages, config) -&gt; Outcome</code></td><td>Full message list; schema system message prepended.</td></tr><tr><td><code>extract_typed&lt;T: std.Json&gt;(schema, name, prompt, config) -&gt; T</code></td><td>Decode into your @derive(std.Json) struct.</td></tr><tr><td><code>extract_list(item_schema, name, prompt, config) -&gt; Vec&lt;Value&gt;</code></td><td>A list of schema-fitting items, defaults applied.</td></tr><tr><td><code>extract_list_typed&lt;T: std.Json&gt;(...) -&gt; Vec&lt;T&gt;</code></td><td>List extraction decoded into your struct type.</td></tr><tr><td><code>validate(schema, value) / validate_with_context(schema, value, context) -&gt; Vec&lt;Issue&gt;</code></td><td>Every problem with a value; empty means it fits. Schema mistakes included.</td></tr><tr><td><code>validate_text(schema, text) / validate_text_with_context(...)</code></td><td>Parse JSON text and validate; unparseable text is one issue.</td></tr><tr><td><code>schema_errors(schema) -&gt; Vec&lt;Issue&gt;</code></td><td>Problems with the schema itself, checked before any model call.</td></tr><tr><td><code>apply_defaults(schema, value) -&gt; Value</code></td><td>Fill schema defaults into a value.</td></tr><tr><td><code>issues_text(issues) -&gt; str</code></td><td>Issues as plain lines, ready to send back to the model.</td></tr><tr><td><code>strip_fences(text) -&gt; str</code></td><td>Extract the JSON value from a reply: fences and surrounding prose removed, valid JSON returned untouched.</td></tr><tr><td><code>build_request_body(req: ChatRequest) -&gt; str</code></td><td>Chat-completions request body, for custom Model layers.</td></tr><tr><td><code>parse_completion(body) -&gt; Completion</code></td><td>Parse a chat-completions response: text, usage, finish reason, tool calls.</td></tr><tr><td><code>parse_reply_content(body) -&gt; str</code></td><td>Just the reply text from a response body.</td></tr><tr><td><code>backoff_delay_ms(policy, retry) -&gt; u64</code></td><td>Delay before transport retry number retry (1-based).</td></tr><tr><td><code>Usage.add(a, b) -&gt; Usage</code></td><td>Sum two token-usage records.</td></tr><tr><td><code>Completion.text_only(text) -&gt; Completion</code></td><td>Completion with no usage/finish metadata.</td></tr><tr><td><code>Config.openai / groq / openrouter / together / deepseek (model, api_key) -&gt; Config</code></td><td>Provider presets with the base URL filled in.</td></tr></table>
+  <h3>Types and services</h3>
+  <table><tr><th>Signature</th><th>What it does</th></tr><tr><td><code>Mode</code></td><td>.JsonSchema, .Tools, .JsonObject, .MdJson — how the schema is enforced.</td></tr><tr><td><code>Config</code></td><td>base_url, api_key, model, max_retries, mode, temperature, max_tokens, system_prompt, context, token_budget, retry, on_event, sleep_ms. Only model is required.</td></tr><tr><td><code>Outcome</code></td><td>value, text (defaults filled), attempts, usage, finish_reason.</td></tr><tr><td><code>Usage</code></td><td>prompt_tokens, completion_tokens, total_tokens.</td></tr><tr><td><code>Completion</code></td><td>text, usage, finish_reason. What a Model layer returns.</td></tr><tr><td><code>RetryPolicy</code></td><td>transport_retries (default 0), base_delay_ms (250), max_delay_ms (8000).</td></tr><tr><td><code>HookEvent</code></td><td>.Attempt, .ValidationFailed, .TransportRetry, .Success.</td></tr><tr><td><code>Message</code></td><td>role, content.</td></tr><tr><td><code>ChatRequest</code></td><td>model, messages, schema_name, schema_json, mode, temperature, max_tokens — as handed to a Model layer.</td></tr><tr><td><code>Error</code></td><td>Transport, Http, BadResponse, Validation, Schema, Budget, Incomplete.</td></tr><tr><td><code>Issue</code></td><td>path (e.g. $.items[2].qty), message.</td></tr><tr><td><code>Schema / Kind / Field</code></td><td>kind, description, min/max, pattern, min_len/max_len, check, check_value, default_json. Kinds: Str, Int, Num, Bool, Enum, Array, Object, Optional.</td></tr><tr><td><code>Context / ContextEntry</code></td><td>entries of name/value strings for check_value rules.</td></tr><tr><td><code>Model (service)</code></td><td>complete(req: ChatRequest) -&gt; Completion fails { Error }. Layers: Model.OpenAi(config), Model.Fake(replies), Model.FakeFull(completions), or your own.</td></tr><tr><td><code>FakeCtrl (service)</code></td><td>calls() -&gt; u64, prompts() -&gt; Vec&lt;str&gt;, requests() -&gt; Vec&lt;ChatRequest&gt; — what the fake model saw.</td></tr></table>
+</section>
+
+<section id="examples">
+  <h2>Examples</h2>
+  <p>All four examples run offline against the fake model — no network, no API key. All
+  example data is fake (the phone number is <code>01000000000</code>).</p>
+
+  <h3 id="example-order">Shop order from a messy chat message</h3>
+  <p>The first scripted reply is invalid, the retry fixes it, and fields the model omits
+  (<code>payment</code>, <code>gift_wrap</code>) get their defaults.
+  Run: <code>blood run instructor.examples.order.main</code></p>
+  <pre><code class="lang-blood">namespace instructor.examples.order
+
+/// Extract a shop order from a messy chat message. Runs offline against
+/// the fake model: the first reply is invalid, the retry fixes it, and
+/// fields the model omits (`payment`, `gift_wrap`) get their defaults.
+/// Run: blood run instructor.examples.order.main
+pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError, std.json.Bad } {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("customer", instructor.Schema.string().length(1, 80).describe("Customer name")),
+        instructor.Field.req("phone", instructor.Schema.string().pattern("^01[0-9]{9}$").describe("Mobile number starting with 01")),
+        instructor.Field.req("product", instructor.Schema.string()),
+        instructor.Field.req("quantity", instructor.Schema.integer().range(1.0, 100.0).default_int(1)),
+        instructor.Field.req("payment", instructor.Schema.enumeration(["cash", "card", "bank_transfer"]).default_str("cash")),
+        instructor.Field.req("gift_wrap", instructor.Schema.boolean().default_bool(false)),
+        instructor.Field.opt("email", instructor.Schema.email()),
+        instructor.Field.opt("delivery_date", instructor.Schema.date()),
+        instructor.Field.opt("tracking_url", instructor.Schema.url()),
+        instructor.Field.opt("note", instructor.Schema.optional(instructor.Schema.string())),
+    ])
+    provide { instructor.Model.Fake([
+        "{\"customer\":\"Alex Carter\",\"phone\":\"1000000000\",\"product\":\"printed kurti\",\"quantity\":0}",
+        "{\"customer\":\"Alex Carter\",\"phone\":\"01000000000\",\"product\":\"printed kurti\",\"quantity\":2,\"email\":\"alex@example.com\",\"delivery_date\":\"2026-12-31\",\"note\":\"cash on delivery\"}",
+    ]) } {
+        let outcome = instructor.extract(
+            schema,
+            "order",
+            "Hi, I'd like 2 printed kurtis please. Alex Carter, number 01000000000, cash on delivery",
+            instructor.Config { model: "fake-model", max_retries: 3, temperature: .Some(0.0) },
+        )?
+        std.sys.Stdio.write_out("attempts: ${outcome.attempts}\n")?
+        std.sys.Stdio.write_out("${std.json.format_pretty(outcome.text)?}\n")?
+    }
+}</code></pre>
+
+  <h3 id="example-ticket">Support-ticket classification into a struct</h3>
+  <p><code>extract_typed&lt;Ticket&gt;</code> decodes the validated JSON straight into a
+  <code>@derive(std.Json)</code> struct.
+  Run: <code>blood run instructor.examples.ticket.main</code></p>
+  <pre><code class="lang-blood">namespace instructor.examples.ticket
+
+@derive(std.Json, std.Show)
+struct Ticket {
+    category: str,
+    priority: u64,
+    summary: str,
+}
+
+/// Classify a support ticket into a typed struct. Runs offline.
+/// Run: blood run instructor.examples.ticket.main
+pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError } {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("category", instructor.Schema.enumeration(["billing", "bug", "delivery", "other"])),
+        instructor.Field.req("priority", instructor.Schema.integer().range(1.0, 5.0).describe("5 is most urgent")),
+        instructor.Field.req("summary", instructor.Schema.string().length(1, 120)),
+    ])
+    provide { instructor.Model.Fake([
+        "{\"category\":\"billing\",\"priority\":5,\"summary\":\"Customer charged twice for one order\"}",
+    ]) } {
+        let ticket = instructor.extract_typed&lt;Ticket&gt;(
+            schema,
+            "ticket",
+            "I was charged twice for the same order, refund one please!!",
+            instructor.Config { model: "fake-model" },
+        )?
+        std.sys.Stdio.write_out("$ticket\n")?
+    }
+}</code></pre>
+
+  <h3 id="example-robot">Robot command parsing with bounds</h3>
+  <p>An enum action, ranged numbers, a confirmation flag, and optional nested waypoints.
+  Run: <code>blood run instructor.examples.robot.main</code></p>
+  <pre><code class="lang-blood">namespace instructor.examples.robot
+
+/// Parse a spoken robot instruction into a checked command. Runs offline.
+/// Run: blood run instructor.examples.robot.main
+pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError, std.json.Bad } {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("action", instructor.Schema.enumeration(["move", "turn", "stop", "pick", "place"])),
+        instructor.Field.req("distance_m", instructor.Schema.number().range(0.0, 5.0)),
+        instructor.Field.req("angle_deg", instructor.Schema.number().range(-180.0, 180.0)),
+        instructor.Field.req("confirm", instructor.Schema.boolean().describe("True only if the user clearly confirmed")),
+        instructor.Field.opt("waypoints", instructor.Schema.array(instructor.Schema.object([
+            instructor.Field.req("x", instructor.Schema.number()),
+            instructor.Field.req("y", instructor.Schema.number()),
+        ]))),
+    ])
+    provide { instructor.Model.Fake([
+        "{\"action\":\"move\",\"distance_m\":1.5,\"angle_deg\":0,\"confirm\":true,\"waypoints\":[{\"x\":1.5,\"y\":0}]}",
+    ]) } {
+        let outcome = instructor.extract(
+            schema,
+            "robot_command",
+            "go forward one and a half metres, yes do it",
+            instructor.Config { model: "fake-model" },
+        )?
+        std.sys.Stdio.write_out("${std.json.format_pretty(outcome.text)?}\n")?
+    }
+}</code></pre>
+
+  <h3 id="example-custom-transport">Write your own Model layer</h3>
+  <p>A custom transport answers from a canned chat-completions body instead of HTTP; a real
+  one (a queue, a subprocess, another SDK) follows the same shape and can reuse
+  <code>build_request_body</code> / <code>parse_completion</code>.
+  Run: <code>blood run instructor.examples.custom_transport.main</code></p>
+  <pre><code class="lang-blood">namespace instructor.examples.custom_transport
+
+/// A custom `Model` layer: instead of HTTP, it answers from a canned
+/// chat-completions response body. Real custom transports (a queue, a
+/// subprocess, another SDK) follow the same shape and can reuse
+/// `build_request_body` / `parse_reply_content`.
+/// Run: blood run instructor.examples.custom_transport.main
+pub layer Canned: instructor.Model {
+    fn complete(req: instructor.ChatRequest) -&gt; instructor.Completion fails { instructor.Error } {
+        // A real transport would POST this body to the endpoint.
+        let _body = instructor.build_request_body(req)
+        let canned = "{\"choices\":[{\"message\":{\"content\":\"{\\\"status\\\":\\\"open\\\"}\"}}]}"
+        instructor.parse_completion(canned)?
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { instructor.Error, std.sys.IoError, std.json.Bad } {
+    let schema = instructor.Schema.object([
+        instructor.Field.req("status", instructor.Schema.enumeration(["open", "closed"])),
+    ])
+    provide { Canned } {
+        let outcome = instructor.extract(
+            schema,
+            "ticket",
+            "is the ticket open?",
+            instructor.Config { model: "canned-model" },
+        )?
+        std.sys.Stdio.write_out("${std.json.format_pretty(outcome.text)?}\n")?
+    }
+}</code></pre>
+</section>
+
+<section id="changelog">
+  <h2>Changelog</h2>
+  <h3>0.3.1 — 2026-12-29</h3>
+<p>English examples and repository hardening; no behavior changes.</p>
+<ul>
+<li>All example, test, README, diagram, and doc text is now in English (the shop-order example is an English customer message ordering printed kurtis, fake phone <code>01000000000</code>). The multibyte character-length test now uses an accented Latin word, and the prose-stripping test uses accented/emoji text, so character (not byte) counting stays covered.</li>
+<li>CI workflow actions are pinned to full commit SHAs (<code>actions/checkout</code> v7.0.1, <code>acifani/setup-blood</code> v1.0.0) and the workflow token is limited to <code>contents: read</code>.</li>
+<li>Added <code>SECURITY.md</code>: supported versions and private reporting via GitHub security advisories (private vulnerability reporting enabled on the repository).</li>
+</ul>
+<h3>0.3.0 — 2026-12-29</h3>
+<p>Hard-testing release: adversarial review against Python Instructor's feature set, every bug found fixed, gaps closed.</p>
+<h4>Fixed</h4>
+<ul>
+<li>Invalid defaults are now schema errors; <code>extract</code> re-validates the default-filled value and never returns schema-violating data. Unparseable <code>default_json</code> is reported explicitly and never corrupts the emitted JSON Schema.</li>
+<li>Defaults nested inside a default object are applied; an optional field sent as <code>null</code> receives its default.</li>
+<li><code>Schema.date()</code> checks the real calendar (leap years, month lengths): <code>2026-02-30</code>, non-leap <code>2026-02-29</code>, <code>2026-04-31</code> and year <code>0000</code> are rejected.</li>
+<li>Broken schemas fail fast with <code>Error.Schema</code> before any model call instead of burning retries: inverted ranges/lengths, empty or duplicate enumerations, duplicate field names, wrong-kind constraints (<code>.range</code> on a string), invalid regexes.</li>
+<li>Constraints after <code>optional(...)</code> refine the inner schema instead of being silently ignored.</li>
+<li><code>strip_fences</code> never corrupts valid JSON: scalars, braces inside strings, prose around values and multibyte/emoji text are handled by balanced-span scanning; a scalar buried in prose is recovered.</li>
+<li>Email/URL presets reject malformed labels (<code>a@..c</code>, <code>example..com</code>) and credential-carrying URLs; accept <code>localhost</code> and uppercase schemes.</li>
+<li>Duplicate JSON keys in a reply are flagged; out-of-range numbers (<code>1e400</code>) no longer slip past bounds checks.</li>
+<li>Validation issues bound echoed model text (retry-prompt size and prompt-injection surface); retry history keeps only the latest failed exchange; <code>Error.Validation.last_text</code> is the raw reply.</li>
+<li>Content-parts replies: empty text is an empty reply (retried), non-text parts are ignored, refusals surface as <code>BadResponse</code>.</li>
+<li><code>Model.Fake</code> pops replies atomically under concurrency.</li>
+</ul>
+<h4>Added</h4>
+<ul>
+<li><code>schema_errors(schema)</code> public schema checker.</li>
+<li>Token usage: <code>Outcome.usage</code> cumulative across retries, <code>Config.token_budget</code> with <code>Error.Budget</code>, <code>finish_reason</code> handling with <code>Error.Incomplete</code> on truncation.</li>
+<li>Modes <code>.Tools</code> (forced tool/function call) and <code>.MdJson</code> (markdown fence, no <code>response_format</code>).</li>
+<li>Provider presets <code>Config.openai/groq/openrouter/together/deepseek</code>.</li>
+<li>Validation <code>Context</code> + <code>.check_value(fn)</code> cross-field rules; <code>validate_with_context</code> / <code>validate_text_with_context</code>.</li>
+<li>Presets <code>Schema.uuid()</code>, <code>Schema.slug()</code>, <code>Schema.semver()</code>.</li>
+<li>Hooks (<code>Config.on_event</code>) and transport retry with exponential backoff (<code>Config.retry</code>, <code>backoff_delay_ms</code>, <code>Config.sleep_ms</code>).</li>
+<li><code>extract_list</code> / <code>extract_list_typed&lt;T&gt;</code>.</li>
+<li><code>parse_completion</code> (text + usage + finish reason, tool calls); <code>Model.FakeFull</code> for scripting usage in tests.</li>
+<li>Tests: 25 → 47, all offline.</li>
+</ul>
+<h4>Changed (breaking, pre-1.0)</h4>
+<ul>
+<li>Custom <code>Model</code> layers now return <code>instructor.Completion</code> instead of <code>str</code> (<code>Completion.text_only(text)</code> is the shortcut).</li>
+<li><code>Error</code> gained <code>Schema</code>, <code>Budget</code> and <code>Incomplete</code> variants; <code>Outcome</code> gained <code>usage</code> and <code>finish_reason</code> fields.</li>
+</ul>
+<h4>Known gaps</h4>
+<ul>
+<li>Live endpoint still untested (no key used; HTTPS-only transport).</li>
+<li>Streaming partial/iterable extraction not yet (issue #6).</li>
+</ul>
+<h3>0.2.0 — 2026-12-29</h3>
+<p>Defaults, email/url/date presets, temperature/max_tokens/system prompt, strict-mode optional-nullable fix, multibyte character length, prose stripping, content-parts replies, README diagram, 25 tests. Published to blood.supply as <code>zul-qarnain/instructor</code>.</p>
+<h3>0.1.2 — 2026-12-29</h3>
+<p>Package capability ceiling declared for installers.</p>
+<h3>0.1.1 — 2026-12-29</h3>
+<p>Examples declare <code>needs { std.sys.Stdio }</code> so consumers build.</p>
+<h3>0.1.0 — 2026-12-29</h3>
+<p>First release: schema builder, validator with paths, strict JSON-schema mode + json_object fallback, validation-feedback retry loop, fake model, examples, agent SKILL.md.</p>
+</section>
+
+<section id="contributing">
+  <h2>Contributing</h2>
+  <p>Thanks for your interest in contributing! Issues and pull requests are welcome — start with the <a href="https://github.com/Zul-Qarnain/blood-instructor/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22">good first issues</a> or the <a href="https://github.com/Zul-Qarnain/blood-instructor/issues">full issue list</a>.</p>
+<h3>⭐ Star first</h3>
+<p>Before your pull request can merge, please <strong>star this repository</strong>: https://github.com/Zul-Qarnain/blood-instructor</p>
+<p>Starring is how this small project gets discovered, and it is the one thing we ask of every contributor. A <code>star-gate</code> check runs on every PR:</p>
+<ul>
+<li>If you have starred the repo, the check passes.</li>
+<li>If you have not, the check fails and a bot comment on your PR explains what to do. Star the repo, then re-run the check (or push a new commit) — the gate also refreshes automatically every 30 minutes, so it will turn green on its own after you star.</li>
+<li>The repository owner and bots (for example Dependabot) are exempt.</li>
+</ul>
+<p>GitHub cannot stop anyone from *opening* a PR, so the gate works by blocking merge: <code>star-gate</code> is a required status check on <code>main</code>.</p>
+<h3>Before you push</h3>
+<ul>
+<li>Keep all example and test data obviously fake (phone numbers like <code>01000000000</code>, made-up names). Never commit real personal data.</li>
+<li>Run the full check suite and make sure it is green:</li>
+</ul>
+<p>``<code>sh blood check &amp;&amp; blood lint &amp;&amp; blood test </code>``</p>
+<ul>
+<li>Blood is pre-alpha: pin versions and expect breakage. This package is pinned to Blood 0.0.26.</li>
+<li>Write examples, tests, and docs in English so everyone can follow.</li>
+<li>If you change behaviour, add or update tests and note it in <code>CHANGELOG.md</code>.</li>
+</ul>
+<h3>Reporting security issues</h3>
+<p>Please do not open a public issue for security problems — see <a href="https://github.com/Zul-Qarnain/blood-instructor/blob/main/SECURITY.md">SECURITY.md</a> for private reporting.</p>
+</section>
+
+<section id="faq">
+  <h2>FAQ and honest limits</h2>
+  <h3>Can I point it at a local model, like Ollama?</h3>
+  <p>Not directly. Blood's <code>pkg/http</code> client rejects plain <code>http://</code>,
+  so endpoints are <strong>HTTPS only</strong>. A local server needs an HTTPS proxy in front
+  of it. Any OpenAI-compatible HTTPS endpoint works in principle.</p>
+  <h3>Has it been tested against a live endpoint?</h3>
+  <p><strong>No.</strong> No live HTTPS call to a real LLM endpoint has been tested yet — no
+  API key has been used. What is tested is everything around that call: 47 offline tests
+  against the fake model cover schemas, validation, retries, modes, request building and
+  response parsing. Treat the live path as unproven until you run it against your endpoint.</p>
+  <h3>Is Blood production-ready?</h3>
+  <p>No. Blood is early <strong>pre-alpha</strong> with no backward compatibility before 1.0,
+  and its TLS/crypto are unaudited. This package is pinned to Blood 0.0.26; pin your
+  versions and expect breakage. Do not use it for production secrets or payments yet.</p>
+  <h3>What if the model never produces valid JSON?</h3>
+  <p>After <code>max_retries</code> retries, <code>extract</code> fails with
+  <code>Error.Validation</code> carrying every issue, the attempt count, and the last raw
+  reply — your code never receives data that violates the schema.</p>
+  <h3>Does it stream partial results?</h3>
+  <p>Not yet. Streaming partial/iterable extraction is a known gap (tracked as issue #6 in
+  the repository).</p>
+  <h3>How do I test my own code without an API key?</h3>
+  <p>Provide <code>Model.Fake([...])</code> with scripted replies, or
+  <code>Model.FakeFull([...])</code> to script usage and finish reasons too.
+  <code>FakeCtrl</code> lets your tests assert on the calls, prompts and requests the fake
+  model saw.</p>
+  <h3>Where do I report a security problem?</h3>
+  <p>Privately, please — see
+  <a href="https://github.com/Zul-Qarnain/blood-instructor/blob/main/SECURITY.md">SECURITY.md</a>
+  for supported versions and private reporting via GitHub security advisories.</p>
+</section>
+
+<footer>
+  <p>blood-instructor v0.3.1 · MIT © Mohammad Shihab Hossain ·
+  <a href="https://github.com/Zul-Qarnain/blood-instructor">GitHub</a> ·
+  <a href="https://blood.supply/registry/#/zul-qarnain/instructor">blood.supply registry</a> ·
+  <a href="https://github.com/anomalyco/blood">Blood language</a></p>
+</footer>
+
+  </main>
+</div>
+<script>
+(function(){
+  var saved=null; try{saved=localStorage.getItem('bi-theme')}catch(e){}
+  if(saved==='light'||saved==='dark'){document.documentElement.setAttribute('data-theme',saved);}
+  var btn=document.getElementById('theme-toggle');
+  function label(){btn.textContent=document.documentElement.getAttribute('data-theme')==='light'?'Switch to dark':'Switch to light';}
+  btn.addEventListener('click',function(){
+    var next=document.documentElement.getAttribute('data-theme')==='light'?'dark':'light';
+    document.documentElement.setAttribute('data-theme',next);
+    try{localStorage.setItem('bi-theme',next)}catch(e){}
+    label();
+  }); label();
+  // copy buttons
+  document.querySelectorAll('pre').forEach(function(pre){
+    var b=document.createElement('button'); b.className='copy-btn'; b.textContent='Copy';
+    b.addEventListener('click',function(){
+      var text=pre.querySelector('code').innerText;
+      function done(){b.textContent='Copied'; setTimeout(function(){b.textContent='Copy'},1600);}
+      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(done,done);}
+      else{var ta=document.createElement('textarea');ta.value=text;document.body.appendChild(ta);ta.select();try{document.execCommand('copy')}catch(e){}ta.remove();done();}
+    });
+    pre.appendChild(b);
+  });
+  // tiny syntax highlighter (Blood / shell / json-ish)
+  var kw=/\b(namespace|pub|fn|let|struct|enum|service|layer|provide|needs|fails|match|if|else|for|in|while|loop|return|try|move|mut|true|false)\b/g;
+  document.querySelectorAll('pre code').forEach(function(el){
+    var src=el.textContent;
+    var re=/(\/\/[^\n]*|#[^\n]*)|("(?:\\.|[^"\\])*")|\b(\d+(?:\.\d+)?)\b|\b(namespace|pub|fn|let|struct|enum|service|layer|provide|needs|fails|match|if|else|for|in|while|loop|return|try|move|mut|true|false)\b|([A-Za-z_][A-Za-z0-9_]*)(?=\()/g;
+    var out='',last=0,m;
+    function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+    while((m=re.exec(src))!==null){
+      out+=esc(src.slice(last,m.index));
+      var cls=m[1]?'tok-com':m[2]?'tok-str':m[3]?'tok-num':m[4]?'tok-kw':'tok-fn';
+      out+='<span class="'+cls+'">'+esc(m[0])+'</span>';
+      last=m.index+m[0].length;
+    }
+    out+=esc(src.slice(last));
+    el.innerHTML=out;
+  });
+})();
+</script>
+</body>
+</html>
