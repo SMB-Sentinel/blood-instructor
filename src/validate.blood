@@ -285,7 +285,7 @@ fn check(schema: Schema, value: std.json.Value, path: str, context: Context, dep
 }
 
 /// Length in characters, matching JSON Schema `minLength`/`maxLength`.
-/// (Byte length would punish non-ASCII text, e.g. Bangla names.)
+/// (Byte length would punish non-ASCII text, e.g. accented names.)
 fn char_len(text: str) -> u64 {
     let n: u64 = 0
     for _c in text.chars() {

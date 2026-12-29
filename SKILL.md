@@ -12,7 +12,7 @@ secrets.
 ## Install
 
 ```sh
-blood pkg add github:Zul-Qarnain/blood-instructor@v0.3.0 --name instructor  # paste caps/grants lines, then:
+blood pkg add github:Zul-Qarnain/blood-instructor@v0.3.1 --name instructor  # paste caps/grants lines, then:
 blood pkg lock
 ```
 

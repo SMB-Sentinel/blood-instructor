@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.1 — 2026-12-29
+
+English examples and repository hardening; no behavior changes.
+
+- All example, test, README, diagram, and doc text is now in English
+  (the shop-order example is an English customer message ordering
+  printed kurtis, fake phone `01000000000`). The multibyte
+  character-length test now uses an accented Latin word, and the
+  prose-stripping test uses accented/emoji text, so character (not
+  byte) counting stays covered.
+- CI workflow actions are pinned to full commit SHAs
+  (`actions/checkout` v7.0.1, `acifani/setup-blood` v1.0.0) and the
+  workflow token is limited to `contents: read`.
+- Added `SECURITY.md`: supported versions and private reporting via
+  GitHub security advisories (private vulnerability reporting
+  enabled on the repository).
+
 ## 0.3.0 — 2026-12-29
 
 Hard-testing release: adversarial review against Python Instructor's
@@ -22,7 +39,7 @@ feature set, every bug found fixed, gaps closed.
 - Constraints after `optional(...)` refine the inner schema instead
   of being silently ignored.
 - `strip_fences` never corrupts valid JSON: scalars, braces inside
-  strings, prose around values and Bangla/emoji text are handled by
+  strings, prose around values and multibyte/emoji text are handled by
   balanced-span scanning; a scalar buried in prose is recovered.
 - Email/URL presets reject malformed labels (`a@..c`,
   `example..com`) and credential-carrying URLs; accept `localhost`
@@ -66,7 +83,7 @@ feature set, every bug found fixed, gaps closed.
 
 ## 0.2.0 — 2026-12-29
 Defaults, email/url/date presets, temperature/max_tokens/system
-prompt, strict-mode optional-nullable fix, Bangla character length,
+prompt, strict-mode optional-nullable fix, multibyte character length,
 prose stripping, content-parts replies, README diagram, 25 tests.
 Published to blood.supply as `zul-qarnain/instructor`.
 

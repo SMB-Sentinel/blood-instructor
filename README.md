@@ -20,13 +20,13 @@ exact fields — a name, a phone number, a quantity — in an exact shape.
 Messy chat message in (all example data in this repo is fake):
 
 ```text
-vai 2 ta printed kurti lagbe, Rahim Uddin, number 01000000000
+Hi, I'd like 2 printed kurtis please. Alex Carter, number 01000000000
 ```
 
 Clean, checked data out:
 
 ```json
-{ "customer": "Rahim Uddin", "phone": "01000000000",
+{ "customer": "Alex Carter", "phone": "01000000000",
   "product": "printed kurti", "quantity": 2, "payment": "cash" }
 ```
 
@@ -88,7 +88,7 @@ library; this is an original implementation for Blood, no code copied.
 ## Install
 
 Listed on the [blood.supply registry](https://blood.supply/registry/#/zul-qarnain/instructor)
-as `zul-qarnain/instructor` v0.3.0. The registry's pinned install
+as `zul-qarnain/instructor` v0.3.1. The registry's pinned install
 command:
 
 ```sh
@@ -98,7 +98,7 @@ blood pkg add github:Zul-Qarnain/blood-instructor@0d641bea592ffff89bf3c14d356fb0
 Or install by tag directly from Git:
 
 ```sh
-blood pkg add github:Zul-Qarnain/blood-instructor@v0.3.0 --name instructor
+blood pkg add github:Zul-Qarnain/blood-instructor@v0.3.1 --name instructor
 ```
 
 `blood pkg add` prints the capability lines this package needs (it
@@ -138,7 +138,7 @@ pub fn main() fails { instructor.Error, std.sys.IoError } {
         let order = instructor.extract_typed<Order>(
             schema,
             "order",
-            "vai 2 ta printed kurti lagbe, Rahim Uddin, number 01000000000",
+            "Hi, I'd like 2 printed kurtis please. Alex Carter, number 01000000000",
             config,
         )?
         std.sys.Stdio.write_out("$order\n")?

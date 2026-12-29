@@ -35,14 +35,14 @@ test "nested defaults inside a default object are applied" {
     let schema = instructor.Schema.object([
         instructor.Field.req("address", instructor.Schema.object([
             instructor.Field.req("city", instructor.Schema.string()),
-            instructor.Field.req("country", instructor.Schema.string().default_str("Bangladesh")),
-        ]).default_json("{\"city\":\"Dhaka\"}")),
+            instructor.Field.req("country", instructor.Schema.string().default_str("Canada")),
+        ]).default_json("{\"city\":\"Toronto\"}")),
     ])
     assert instructor.schema_errors(schema).len() == 0
     provide { instructor.Model.Fake(["{}"]) } {
         let outcome = instructor.extract(schema, "order", "hi", cfg3())?
-        assert outcome.text.contains("\"city\":\"Dhaka\"")
-        assert outcome.text.contains("\"country\":\"Bangladesh\"")
+        assert outcome.text.contains("\"city\":\"Toronto\"")
+        assert outcome.text.contains("\"country\":\"Canada\"")
     }
 }
 
@@ -108,7 +108,7 @@ test "optional field sent null gets its default" {
 
 test "email and url presets are strict but fair" {
     let email = instructor.Schema.email()
-    assert instructor.validate_text(email, "\"rahim@example.com\"").len() == 0
+    assert instructor.validate_text(email, "\"alex@example.com\"").len() == 0
     assert instructor.validate_text(email, "\"a@..c\"").len() == 1
     assert instructor.validate_text(email, "\"a@example..com\"").len() == 1
     assert instructor.validate_text(email, "\".a@example.com\"").len() == 1
@@ -141,7 +141,7 @@ test "strip_fences keeps scalars and string braces intact" {
     assert instructor.strip_fences("Sure: true!") == "true"
     assert instructor.strip_fences("note {draft} then {\"a\":1} done") == "{\"a\":1}"
     assert instructor.strip_fences("{\"note\":\"} not the end\",\"a\":1} trailing") == "{\"note\":\"} not the end\",\"a\":1}"
-    assert instructor.strip_fences("রহিম বললেন {\"name\":\"রহিম\"} ধন্যবাদ") == "{\"name\":\"রহিম\"}"
+    assert instructor.strip_fences("José said 🎉 {\"name\":\"José\"} thanks") == "{\"name\":\"José\"}"
     assert instructor.strip_fences("```\n42\n```") == "42"
 }
 
@@ -194,7 +194,7 @@ test "cross-field check_value with context retries" {
     let cfg = instructor.Config {
         model: "fake-model",
         max_retries: 2,
-        context: instructor.Context.empty().with("timezone", "Asia/Dhaka"),
+        context: instructor.Context.empty().with("timezone", "America/Toronto"),
     }
     provide { instructor.Model.Fake([
         "{\"start\":\"2026-12-10\",\"end\":\"2026-12-01\"}",
@@ -299,7 +299,7 @@ test "extract_list returns items with defaults" {
         instructor.Field.req("name", instructor.Schema.string()),
         instructor.Field.req("qty", instructor.Schema.integer().default_int(1)),
     ])
-    provide { instructor.Model.Fake(["{\"items\":[{\"name\":\"kurti\"},{\"name\":\"saree\",\"qty\":3}]}"]) } {
+    provide { instructor.Model.Fake(["{\"items\":[{\"name\":\"kurti\"},{\"name\":\"scarf\",\"qty\":3}]}"]) } {
         let items = instructor.extract_list(item, "items", "list", cfg3())?
         assert items.len() == 2
         assert std.json.encode(items[0].clone()).contains("\"qty\":1")

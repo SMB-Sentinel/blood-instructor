@@ -99,7 +99,7 @@ pub struct Config {
     /// Cap on reply tokens. `.None` sends nothing.
     pub max_tokens: Option<u64> = .None,
     /// Extra instructions appended to the built-in system message,
-    /// e.g. "Amounts are in BDT. Dates use Asia/Dhaka."
+    /// e.g. "Amounts are in USD. Dates use America/Toronto."
     pub system_prompt: str = "",
     /// Caller facts for `check_value` rules.
     pub context: Context = Context { entries: [] },

@@ -6,8 +6,8 @@
   <!-- 1 messy -->
   <rect x="48" y="140" width="300" height="210" rx="14" fill="#161b22" stroke="#30363d"/>
   <text x="72" y="178" font-size="15" font-weight="bold" fill="#d29922" font-family="system-ui, sans-serif">1 · MESSY MESSAGE</text>
-  <text x="72" y="216" font-size="16" fill="#c9d1d9">vai 2 ta printed kurti</text>
-  <text x="72" y="244" font-size="16" fill="#c9d1d9">lagbe, Rahim Uddin,</text>
+  <text x="72" y="216" font-size="16" fill="#c9d1d9">Hi, I'd like 2 printed</text>
+  <text x="72" y="244" font-size="16" fill="#c9d1d9">kurtis please, Alex Carter,</text>
   <text x="72" y="272" font-size="16" fill="#c9d1d9">number 01000000000,</text>
   <text x="72" y="300" font-size="16" fill="#c9d1d9">cash on delivery</text>
 
@@ -27,7 +27,7 @@
   <!-- 3 clean -->
   <rect x="790" y="140" width="362" height="210" rx="14" fill="#161b22" stroke="#238636"/>
   <text x="814" y="178" font-size="15" font-weight="bold" fill="#3fb950" font-family="system-ui, sans-serif">3 · VALIDATED JSON ✓</text>
-  <text x="814" y="214" font-size="15" fill="#c9d1d9">{ "customer": "Rahim Uddin",</text>
+  <text x="814" y="214" font-size="15" fill="#c9d1d9">{ "customer": "Alex Carter",</text>
   <text x="814" y="242" font-size="15" fill="#c9d1d9">  "phone": "01000000000",</text>
   <text x="814" y="270" font-size="15" fill="#c9d1d9">  "product": "printed kurti",</text>
   <text x="814" y="298" font-size="15" fill="#c9d1d9">  "quantity": 2,</text>

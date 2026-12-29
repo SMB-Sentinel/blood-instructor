@@ -15,8 +15,8 @@ fn config() -> instructor.Config {
 }
 
 test "valid reply passes on the first attempt" {
-    provide { instructor.Model.Fake(["{\"customer\":\"Rahim\",\"phone\":\"01000000000\",\"product\":\"kurti\",\"quantity\":2}"]) } {
-        let outcome = instructor.extract(order_schema(), "order", "2 kurti for Rahim 01000000000", config())?
+    provide { instructor.Model.Fake(["{\"customer\":\"Alex\",\"phone\":\"01000000000\",\"product\":\"kurti\",\"quantity\":2}"]) } {
+        let outcome = instructor.extract(order_schema(), "order", "2 kurtis for Alex 01000000000", config())?
         assert outcome.attempts == 1
         assert instructor.FakeCtrl.calls() == 1
         if outcome.value.get_view("quantity") is .Some(qty) {
@@ -29,8 +29,8 @@ test "valid reply passes on the first attempt" {
 
 test "invalid reply is retried with the exact errors" {
     provide { instructor.Model.Fake([
-        "{\"customer\":\"Rahim\",\"phone\":\"123\",\"product\":\"kurti\",\"quantity\":0}",
-        "{\"customer\":\"Rahim\",\"phone\":\"01000000000\",\"product\":\"kurti\",\"quantity\":2}",
+        "{\"customer\":\"Alex\",\"phone\":\"123\",\"product\":\"kurti\",\"quantity\":0}",
+        "{\"customer\":\"Alex\",\"phone\":\"01000000000\",\"product\":\"kurti\",\"quantity\":2}",
     ]) } {
         let outcome = instructor.extract(order_schema(), "order", "order please", config())?
         assert outcome.attempts == 2
@@ -120,8 +120,8 @@ test "nested objects and optional null validate" {
         ])),
         instructor.Field.req("status", instructor.Schema.enumeration(["new", "paid"])),
     ])
-    assert instructor.validate_text(schema, "{\"address\":{\"city\":\"Dhaka\",\"zip\":null},\"status\":\"paid\"}").len() == 0
-    let issues = instructor.validate_text(schema, "{\"address\":{\"zip\":\"1207\"},\"status\":\"shipped\"}")
+    assert instructor.validate_text(schema, "{\"address\":{\"city\":\"Springfield\",\"zip\":null},\"status\":\"paid\"}").len() == 0
+    let issues = instructor.validate_text(schema, "{\"address\":{\"zip\":\"12345\"},\"status\":\"shipped\"}")
     assert issues.len() == 2
     let text = instructor.issues_text(issues)
     assert text.contains("$.address.city")
@@ -152,18 +152,18 @@ test "optional field may be missing or null, required may not be null" {
         instructor.Field.req("name", instructor.Schema.string()),
         instructor.Field.opt("note", instructor.Schema.string()),
     ])
-    assert instructor.validate_text(schema, "{\"name\":\"Rahim\"}").len() == 0
-    assert instructor.validate_text(schema, "{\"name\":\"Rahim\",\"note\":null}").len() == 0
+    assert instructor.validate_text(schema, "{\"name\":\"Alex\"}").len() == 0
+    assert instructor.validate_text(schema, "{\"name\":\"Alex\",\"note\":null}").len() == 0
     assert instructor.validate_text(schema, "{\"name\":null}").len() == 1
 }
 
 test "string length counts characters, not bytes" {
-    // "রহিম" is 4 characters but 12 UTF-8 bytes.
+    // "café" is 4 characters but 5 UTF-8 bytes (the accented letter takes 2).
     let schema = instructor.Schema.object([
         instructor.Field.req("name", instructor.Schema.string().length(1, 4)),
     ])
-    assert instructor.validate_text(schema, "{\"name\":\"রহিম\"}").len() == 0
-    assert instructor.validate_text(schema, "{\"name\":\"রহিমা\"}").len() == 1
+    assert instructor.validate_text(schema, "{\"name\":\"café\"}").len() == 0
+    assert instructor.validate_text(schema, "{\"name\":\"cafés\"}").len() == 1
 }
 
 test "defaults fill missing fields and reach the outcome" {
@@ -191,7 +191,7 @@ test "nested defaults apply inside objects and arrays" {
             instructor.Field.req("qty", instructor.Schema.integer().default_int(1)),
         ]))),
     ])
-    provide { instructor.Model.Fake(["{\"items\":[{\"name\":\"kurti\"},{\"name\":\"saree\",\"qty\":3}]}"]) } {
+    provide { instructor.Model.Fake(["{\"items\":[{\"name\":\"kurti\"},{\"name\":\"scarf\",\"qty\":3}]}"]) } {
         let outcome = instructor.extract(schema, "order", "items", config())?
         assert outcome.text.contains("\"qty\":1")
         assert outcome.text.contains("\"qty\":3")
@@ -204,7 +204,7 @@ test "email, url and date presets validate shape and ranges" {
         instructor.Field.req("site", instructor.Schema.url()),
         instructor.Field.req("day", instructor.Schema.date()),
     ])
-    assert instructor.validate_text(schema, "{\"email\":\"rahim@example.com\",\"site\":\"https://example.com/shop\",\"day\":\"2026-12-29\"}").len() == 0
+    assert instructor.validate_text(schema, "{\"email\":\"alex@example.com\",\"site\":\"https://example.com/shop\",\"day\":\"2026-12-29\"}").len() == 0
     let issues = instructor.validate_text(schema, "{\"email\":\"not-an-email\",\"site\":\"example.com\",\"day\":\"2026-13-40\"}")
     assert issues.len() == 3
 }
@@ -247,7 +247,7 @@ test "temperature, max_tokens and system prompt reach the request" {
         model: "fake-model",
         temperature: .Some(0.0),
         max_tokens: .Some(200),
-        system_prompt: "Amounts are in BDT.",
+        system_prompt: "Amounts are in USD.",
     }
     provide { instructor.Model.Fake(["{\"status\":\"open\"}"]) } {
         let outcome = instructor.extract(schema, "ticket", "status?", cfg)?
@@ -256,7 +256,7 @@ test "temperature, max_tokens and system prompt reach the request" {
         assert requests.len() == 1
         assert requests[0].temperature == .Some(0.0)
         assert requests[0].max_tokens == .Some(200)
-        assert requests[0].messages[0].content.contains("Amounts are in BDT.")
+        assert requests[0].messages[0].content.contains("Amounts are in USD.")
         let body = instructor.build_request_body(requests[0].clone())
         assert body.contains("\"temperature\":0")
         assert body.contains("\"max_tokens\":200")
