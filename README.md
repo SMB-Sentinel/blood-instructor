@@ -6,6 +6,7 @@
 [![Tests](https://img.shields.io/badge/tests-80%20offline-brightgreen.svg)](#develop)
 [![blood.supply](https://img.shields.io/badge/blood.supply-zul--qarnain%2Finstructor-red.svg)](https://blood.supply/registry/#/zul-qarnain/instructor)
 [![Docs](https://img.shields.io/badge/docs-zul--qarnain.github.io-blue.svg)](https://zul-qarnain.github.io/blood-instructor/)
+[![Awesome Blood](https://img.shields.io/badge/Awesome-Blood-7a1f2b)](https://ngmisl.github.io/awesome-blood/)
 
 📖 **Documentation:** https://zul-qarnain.github.io/blood-instructor/ — guide, API reference, examples, changelog and FAQ.
 
