@@ -4,6 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Blood 0.0.26](https://img.shields.io/badge/Blood-0.0.26-red.svg)](https://github.com/anomalyco/blood)
 [![Tests](https://img.shields.io/badge/tests-25%20offline-brightgreen.svg)](#develop)
+[![blood.supply](https://img.shields.io/badge/blood.supply-zul--qarnain%2Finstructor-red.svg)](https://blood.supply/registry/#/zul-qarnain/instructor)
 
 **Structured extraction for LLM agents in [Blood](https://github.com/anomalyco/blood).**
 Define the shape once, the model fills it in, and if the reply doesn't
@@ -65,7 +66,15 @@ library; this is an original implementation for Blood, no code copied.
 
 ## Install
 
-From Git (works today):
+Listed on the [blood.supply registry](https://blood.supply/registry/#/zul-qarnain/instructor)
+as `zul-qarnain/instructor` v0.2.0. The registry's pinned install
+command:
+
+```sh
+blood pkg add github:Zul-Qarnain/blood-instructor@6d3b90c921ca46d998e1a356f9b4f795bc4054f8 --name instructor
+```
+
+Or install by tag directly from Git:
 
 ```sh
 blood pkg add github:Zul-Qarnain/blood-instructor@v0.2.0 --name instructor
@@ -74,13 +83,6 @@ blood pkg add github:Zul-Qarnain/blood-instructor@v0.2.0 --name instructor
 `blood pkg add` prints the capability lines this package needs (it
 depends on the official `http` and `regex` packages); paste them into
 your `package.blood`, then run `blood pkg lock`.
-
-Once the package is listed on the
-[blood.supply](https://blood.supply) registry, this will also work:
-
-```sh
-blood pkg add Zul-Qarnain/instructor
-```
 
 ## Quickstart
 
