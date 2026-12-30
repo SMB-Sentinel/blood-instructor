@@ -5,20 +5,22 @@ welcome — start with the
 [good first issues](https://github.com/Zul-Qarnain/blood-instructor/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 or the [full issue list](https://github.com/Zul-Qarnain/blood-instructor/issues).
 
-## ⭐ Star first
+## ⭐ Star first, thank you
 
-Before your pull request can merge, please **star this repository**:
+If this project helps you, a star ⭐ means a lot and helps others find
+it — please star before merging, thank you!
 https://github.com/Zul-Qarnain/blood-instructor
 
-Starring is how this small project gets discovered, and it is the one
-thing we ask of every contributor. A `star-gate` check runs on every PR:
+A `star-gate` check runs on every PR:
 
 - If you have starred the repo, the check passes.
 - If you have not, the check fails and a bot comment on your PR explains
   what to do. Star the repo, then re-run the check (or push a new
-  commit) — the gate also refreshes automatically every 30 minutes, so
-  it will turn green on its own after you star.
-- The repository owner and bots (for example Dependabot) are exempt.
+  commit) — the gate also refreshes automatically every 15 minutes, so
+  it will turn green on its own after you star. Please star
+  **publicly**: a private star is not visible to the check.
+- The repository owner, collaborators and bots (for example Dependabot)
+  are exempt.
 
 GitHub cannot stop anyone from *opening* a PR, so the gate works by
 blocking merge: `star-gate` is a required status check on `main`.

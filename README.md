@@ -315,7 +315,7 @@ blood lint
 
 ## Contributing
 
-⭐ **Star first:** please star this repository before contributing — a `star-gate` check blocks merging PRs from authors who have not starred. See [CONTRIBUTING.md](CONTRIBUTING.md).
+⭐ If this project helps you, a star means a lot and helps others find it — please star before merging, thank you! A `star-gate` check blocks merging PRs from authors who have not starred (publicly). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Issues and PRs welcome — start with the
 [good first issues](https://github.com/Zul-Qarnain/blood-instructor/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)

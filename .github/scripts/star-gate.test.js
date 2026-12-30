@@ -1,15 +1,29 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { evaluatePr, isExempt, MARKER } = require('./star-gate.js');
+const { evaluatePr, hasStarred, isExempt, MARKER } = require('./star-gate.js');
 
-function mockGithub({ starred, comments = [] }) {
-  const calls = { created: [], updated: [] };
+// stargazers / starred: array of logins / full_names, or { error: status }.
+function mockGithub({ stargazers = [], starred = [], comments = [] } = {}) {
+  const calls = { created: [], updated: [], routes: [] };
+  const respond = (source, map) => {
+    if (source && !Array.isArray(source) && source.error) {
+      const err = new Error(`HTTP ${source.error}`); err.status = source.error;
+      throw err;
+    }
+    return { data: source.map(map) };
+  };
   const github = {
     calls,
-    async request() {
-      if (starred) return { status: 204 };
-      const err = new Error('Not Found'); err.status = 404; throw err;
+    async request(route) {
+      calls.routes.push(route);
+      if (route === 'GET /repos/{owner}/{repo}/stargazers') {
+        return respond(stargazers, (login) => ({ login }));
+      }
+      if (route === 'GET /users/{username}/starred') {
+        return respond(starred, (full_name) => ({ full_name }));
+      }
+      throw new Error(`unexpected route ${route}`);
     },
     async paginate(fn, params) { return fn(params); },
     rest: {
@@ -23,27 +37,76 @@ function mockGithub({ starred, comments = [] }) {
   return github;
 }
 
-const pr = (login, type = 'User') => ({ number: 1, user: { login, type } });
-
-test('owner and bots are exempt', () => {
-  assert.equal(isExempt({ login: 'Zul-Qarnain', type: 'User' }, 'Zul-Qarnain'), true);
-  assert.equal(isExempt({ login: 'dependabot[bot]', type: 'Bot' }, 'Zul-Qarnain'), true);
-  assert.equal(isExempt({ login: 'someone', type: 'User' }, 'Zul-Qarnain'), false);
+const pr = (login, type = 'User', author_association = 'NONE') => ({
+  number: 1, user: { login, type }, author_association,
+});
+const gateComment = (id, body) => ({
+  id, user: { login: 'github-actions[bot]', type: 'Bot' }, body,
 });
 
-test('non-stargazer fails and gets one comment', async () => {
-  const gh = mockGithub({ starred: false });
+test('owner, collaborators and bots are exempt', () => {
+  assert.equal(isExempt({ login: 'Zul-Qarnain', type: 'User' }, 'Zul-Qarnain'), true);
+  assert.equal(isExempt({ login: 'dependabot[bot]', type: 'Bot' }, 'Zul-Qarnain'), true);
+  assert.equal(isExempt({ login: 'alice', type: 'User' }, 'Zul-Qarnain', 'COLLABORATOR'), true);
+  assert.equal(isExempt({ login: 'alice', type: 'User' }, 'Zul-Qarnain', 'MEMBER'), true);
+  assert.equal(isExempt({ login: 'alice', type: 'User' }, 'Zul-Qarnain', 'NONE'), false);
+});
+
+test('stargazer passes via stargazers list', async () => {
+  const gh = mockGithub({ stargazers: ['alice'] });
+  assert.equal(await hasStarred(gh, 'alice', 'Zul-Qarnain', 'blood-instructor'), true);
+});
+
+test('stargazers 403 falls back to author public starred list', async () => {
+  const gh = mockGithub({
+    stargazers: { error: 403 },
+    starred: ['someone/other', 'Zul-Qarnain/blood-instructor'],
+  });
+  assert.equal(await hasStarred(gh, 'alice', 'Zul-Qarnain', 'blood-instructor'), true);
+});
+
+test('stargazers 404 falls back too (the old broken endpoint shape)', async () => {
+  const gh = mockGithub({
+    stargazers: { error: 404 },
+    starred: ['zul-qarnain/Blood-Instructor'], // case-insensitive
+  });
+  assert.equal(await hasStarred(gh, 'alice', 'Zul-Qarnain', 'blood-instructor'), true);
+});
+
+test('definitive miss on fallback is not starred even if stargazers errored', async () => {
+  const gh = mockGithub({ stargazers: { error: 403 }, starred: [] });
+  assert.equal(await hasStarred(gh, 'alice', 'Zul-Qarnain', 'blood-instructor'), false);
+});
+
+test('definitive miss on stargazers is not starred even if fallback errored', async () => {
+  const gh = mockGithub({ stargazers: ['bob'], starred: { error: 500 } });
+  assert.equal(await hasStarred(gh, 'alice', 'Zul-Qarnain', 'blood-instructor'), false);
+});
+
+test('both sources unverifiable throws (fail closed)', async () => {
+  const gh = mockGithub({ stargazers: { error: 403 }, starred: { error: 401 } });
+  await assert.rejects(
+    hasStarred(gh, 'alice', 'Zul-Qarnain', 'blood-instructor'),
+    /both star sources unverifiable/,
+  );
+});
+
+test('non-stargazer fails and gets one polite comment', async () => {
+  const gh = mockGithub({ stargazers: { error: 403 }, starred: [] });
   const r = await evaluatePr(gh, 'Zul-Qarnain', 'blood-instructor', pr('alice'));
-  assert.deepEqual(r, { exempt: false, starred: false, ok: false });
+  assert.deepEqual(r, { exempt: false, starred: false, ok: false, unverifiable: false });
   assert.equal(gh.calls.created.length, 1);
   assert.ok(gh.calls.created[0].body.includes(MARKER));
-  assert.ok(gh.calls.created[0].body.includes('star the repository'));
+  assert.ok(gh.calls.created[0].body.includes(
+    'If this project helps you, a star ⭐ means a lot and helps others '
+    + 'find it — please star',
+  ));
 });
 
 test('existing gate comment is updated, not duplicated', async () => {
   const gh = mockGithub({
-    starred: false,
-    comments: [{ id: 9, user: { type: 'Bot' }, body: `${MARKER}\nold text` }],
+    starred: [],
+    comments: [gateComment(9, `${MARKER}\nold text`)],
   });
   await evaluatePr(gh, 'Zul-Qarnain', 'blood-instructor', pr('alice'));
   assert.equal(gh.calls.created.length, 0);
@@ -51,8 +114,21 @@ test('existing gate comment is updated, not duplicated', async () => {
   assert.equal(gh.calls.updated[0].comment_id, 9);
 });
 
-test('stargazer passes with no new comment', async () => {
-  const gh = mockGithub({ starred: true });
+test('marker comment from a non-gate author is never edited', async () => {
+  const gh = mockGithub({
+    starred: [],
+    comments: [{ id: 5, user: { login: 'alice', type: 'User' }, body: `${MARKER}\nfake` }],
+  });
+  await evaluatePr(gh, 'Zul-Qarnain', 'blood-instructor', pr('alice'));
+  assert.equal(gh.calls.updated.length, 0);
+  assert.equal(gh.calls.created.length, 1);
+});
+
+test('stargazer via fallback passes with no new comment', async () => {
+  const gh = mockGithub({
+    stargazers: { error: 403 },
+    starred: ['Zul-Qarnain/blood-instructor'],
+  });
   const r = await evaluatePr(gh, 'Zul-Qarnain', 'blood-instructor', pr('bob'));
   assert.equal(r.ok, true);
   assert.equal(gh.calls.created.length, 0);
@@ -60,8 +136,8 @@ test('stargazer passes with no new comment', async () => {
 
 test('stargazer with old gate comment gets it flipped to green', async () => {
   const gh = mockGithub({
-    starred: true,
-    comments: [{ id: 7, user: { type: 'Bot' }, body: `${MARKER}\nplease star` }],
+    starred: ['Zul-Qarnain/blood-instructor'],
+    comments: [gateComment(7, `${MARKER}\nplease star`)],
   });
   const r = await evaluatePr(gh, 'Zul-Qarnain', 'blood-instructor', pr('bob'));
   assert.equal(r.ok, true);
@@ -69,9 +145,27 @@ test('stargazer with old gate comment gets it flipped to green', async () => {
   assert.ok(gh.calls.updated[0].body.includes('now green'));
 });
 
-test('exempt author passes without star lookup comment', async () => {
-  const gh = mockGithub({ starred: false });
+test('unverifiable author fails closed with could-not-verify comment', async () => {
+  const gh = mockGithub({ stargazers: { error: 403 }, starred: { error: 503 } });
+  const r = await evaluatePr(gh, 'Zul-Qarnain', 'blood-instructor', pr('alice'));
+  assert.deepEqual(r, { exempt: false, starred: false, ok: false, unverifiable: true });
+  assert.equal(gh.calls.created.length, 1);
+  assert.ok(gh.calls.created[0].body.includes('could not verify'));
+});
+
+test('exempt author passes without star lookup or comment', async () => {
+  const gh = mockGithub({ stargazers: { error: 403 }, starred: [] });
   const r = await evaluatePr(gh, 'Zul-Qarnain', 'blood-instructor', pr('Zul-Qarnain'));
   assert.equal(r.ok, true);
+  assert.equal(gh.calls.routes.length, 0);
   assert.equal(gh.calls.created.length, 0);
+});
+
+test('collaborator passes without star lookup', async () => {
+  const gh = mockGithub({ starred: [] });
+  const r = await evaluatePr(
+    gh, 'Zul-Qarnain', 'blood-instructor', pr('alice', 'User', 'COLLABORATOR'),
+  );
+  assert.equal(r.ok, true);
+  assert.equal(gh.calls.routes.length, 0);
 });
